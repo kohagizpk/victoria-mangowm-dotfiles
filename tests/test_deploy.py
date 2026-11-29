@@ -52,10 +52,12 @@ class DeploymentTests(unittest.TestCase):
             for name, value in [('LANG', 'C.UTF-8'), ('LC_ALL', 'C.UTF-8'), ('LANGUAGE', 'en'), ('LC_MESSAGES', 'C.UTF-8'), ('LC_TIME', 'C.UTF-8')]:
                 self.assertEqual(environment.count(f'env={name},{value}'), 1)
             self.assertIn('xkb_rules_layout=br', (mango / 'local/input.conf').read_text())
+            self.assertNotIn('xkb_rules_variant=', (mango / 'local/input.conf').read_text())
             self.assertIn('DP-9', (mango / 'local/monitor.conf').read_text())
             self.assertEqual((mango / 'apps.conf').read_text(), 'START_BROWSER=1\n')
             self.assertTrue((mango / 'bind.conf').read_text().startswith('# personal bindings\n'))
-            self.assertEqual((mango / 'bind.conf').read_text().count('bind=SUPER,slash,'), 1)
+            self.assertEqual((mango / 'bind.conf').read_text().count('bind=SUPER,F1,'), 1)
+            self.assertNotIn('bind=SUPER,slash,', (mango / 'bind.conf').read_text())
             self.assertIn('loginctl poweroff', (mango / 'waybar/config.jsonc').read_text())
             self.assertIn('waybar-cava.sh', (mango / 'waybar/config.jsonc').read_text())
             (mango / 'local/custom.conf').write_text('gap_outer_horizontal=17\n')

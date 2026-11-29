@@ -89,11 +89,7 @@ log_adapt "Added ~/.config/xdg-desktop-portal/portals.conf pinning ScreenCast/Sc
 
 ok "Corrections applied"
 
-
-# CPU sensors are selected by name at each Waybar launch, not by hwmon number.
-info "Waybar will detect a readable CPU temperature sensor at session startup."
-
-# ---------- wallust: Waybar, Mango borders and Fish ----------
+# ---------- wallust: Quickshell, Mango borders, Fish and the Waybar fallback ----------
 step "Wallpaper colors (Wallust)"
 if ! command -v python3 >/dev/null 2>&1; then
     err "python3 is required to configure Wallust and Waypaper. Install it and rerun."
@@ -122,9 +118,9 @@ if [[ -n "$KB_LAYOUT" && -f "$CONFIG_DIR/config.conf" ]]; then
     else
         printf '\n# keyboard layout (set by install.sh)\nxkb_rules_layout=%s\n' "$KB_LAYOUT" | write_to_append "$CONFIG_DIR/config.conf"
     fi
-    if grep -q '^xkb_rules_variant=' "$CONFIG_DIR/config.conf"; then
-        run_sed -i "s/^xkb_rules_variant=.*/xkb_rules_variant=${KB_VARIANT}/" "$CONFIG_DIR/config.conf"
-    elif [[ -n "$KB_VARIANT" ]]; then
+    # Mango rejects an empty xkb_rules_variant=, so the line exists only with a variant.
+    run_sed -i '/^xkb_rules_variant=/d' "$CONFIG_DIR/config.conf"
+    if [[ -n "$KB_VARIANT" ]]; then
         run_sed -i "/^xkb_rules_layout=${KB_LAYOUT}$/a xkb_rules_variant=${KB_VARIANT}" "$CONFIG_DIR/config.conf"
     fi
     ok "config.conf: xkb_rules_layout=$KB_LAYOUT${KB_VARIANT:+, xkb_rules_variant=$KB_VARIANT}"
@@ -133,7 +129,8 @@ fi
 
 # Apply the explicitly chosen keyboard over any previously migrated override.
 sed -i '/^xkb_rules_layout[[:space:]]*=/d; /^xkb_rules_variant[[:space:]]*=/d' "$CONFIG_DIR/local/input.conf"
-printf '\nxkb_rules_layout=%s\nxkb_rules_variant=%s\n' "$KB_LAYOUT" "$KB_VARIANT" >> "$CONFIG_DIR/local/input.conf"
+printf '\nxkb_rules_layout=%s\n' "$KB_LAYOUT" >> "$CONFIG_DIR/local/input.conf"
+[[ -z "$KB_VARIANT" ]] || printf 'xkb_rules_variant=%s\n' "$KB_VARIANT" >> "$CONFIG_DIR/local/input.conf"
 
 if [[ -n "${KB_CONSOLE:-}" ]]; then
     if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
@@ -376,7 +373,7 @@ if command -v wallust >/dev/null 2>&1; then
         err "Initial palette generation failed. See ${XDG_CACHE_HOME:-$HOME/.cache}/wallust/victoria.log."
         exit 1
     fi
-    ok "Wallpaper palette generated for Waybar, Mango borders and Fish"
+    ok "Wallpaper palette generated for Quickshell, Mango borders and Fish"
 else
     warn "Wallust is not installed yet. Configurations are ready; generate the palette after installing it."
 fi
@@ -406,6 +403,7 @@ if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
     check_file "$HOME/.config/wlogout/layout" "wlogout theme deployed"
 else
     check_cmd mango
+    check_cmd quickshell
     check_cmd waybar
     check_cmd kitty
     check_cmd fish

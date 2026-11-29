@@ -3,8 +3,9 @@
 # install.sh — installer for victoria-mangowm-dotfiles
 # Repo: https://github.com/kohagizpk/victoria-mangowm-dotfiles
 #
-# Installs the MangoWM compositor plus the full desktop stack (Waybar, kitty,
-# fish, rofi, fuzzel, wlogout, swayosd, swaync, GTK theming, portals, etc.),
+# Installs the MangoWM compositor plus the full desktop stack (the Quickshell
+# shell, kitty, fish, wlogout, GTK/Qt theming, portals, and Waybar/Rofi/SwayNC
+# as the fallback bar),
 # deploys this repo's dotfiles, and patches the handful of things that don't
 # work out of the box on a fresh machine. Every patch it makes is logged and
 # printed in the summary at the end.
@@ -41,7 +42,7 @@ Primary targets: Arch Linux, Artix and CachyOS; Fedora/NixOS experimental.
 4. Back up existing desktop configuration before deploying any files.
 5. Upgrade Arch-family packages with pacman -Syu, then install dependencies.
 6. Configure Ly; ask before hiding any other login sessions.
-7. Deploy Mango, detect connected monitors, configure wallpaper hooks and app bindings.
+7. Deploy Mango and the Quickshell desktop (Waybar stays as fallback), detect monitors, configure wallpaper hooks and app bindings.
 8. Apply Materia-dark-compact (GTK) and MateriaDark via Kvantum (Qt 5/6).
 9. Offer GRUB theme, fish default shell and brightness permissions.
 10. Check installed commands and report missing components.
@@ -50,7 +51,7 @@ PLAN
     exit 0
 fi
 
-# ---------- palette (catppuccin mocha, same accents as the waybar theme) ----------
+# ---------- palette (catppuccin mocha) ----------
 c_reset='\033[0m'; c_bold='\033[1m'; c_dim='\033[2m'
 c_mauve='\033[38;2;203;166;247m'; c_pink='\033[38;2;243;139;168m'
 c_green='\033[38;2;166;227;161m'; c_yellow='\033[38;2;249;226;175m'
@@ -121,7 +122,7 @@ banner() {
 ' ###     ########### ########     ###     ########  ###    ### ########### ###     ###    '
     )
     local n=${#lines[@]}
-    # gradient: mauve (#cba6f7) -> pink (#f38ba8), matching the waybar accent colors
+    # gradient: mauve (#cba6f7) -> pink (#f38ba8)
     local r1=203 g1=166 b1=247 r2=243 g2=139 b2=168
     local i r g b
     echo

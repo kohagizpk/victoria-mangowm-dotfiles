@@ -69,7 +69,8 @@ def stage(target, config_only=False):
                     copy(MANGO / 'monitor.conf', path)
             if name == 'input.conf' and config_only and (MANGO / 'config.conf').is_file():
                 lines = (MANGO / 'config.conf').read_text().splitlines()
-                path.write_text('\n'.join(line for line in lines if re.match(r'^\s*(xkb_rules_\w+|repeat_rate|repeat_delay|numlock_on)\s*=', line)) + '\n')
+                # Mango rejects empty values such as "xkb_rules_variant=".
+                path.write_text('\n'.join(line for line in lines if re.match(r'^\s*(xkb_rules_\w+|repeat_rate|repeat_delay|numlock_on)\s*=\s*\S', line)) + '\n')
     # Older deployments migrated the author's hardcoded pair into local overrides.
     # Remove only that exact untouched pair, never an edited personal layout.
     if monitors.legacy_defaults((local / 'monitor.conf').read_text()):

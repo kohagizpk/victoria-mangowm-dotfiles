@@ -215,14 +215,14 @@ Keybindings keep working on both: `scripts/victoria-open.sh` opens the Quickshel
 
 ## Keyboard shortcuts
 
-These are the defaults. Existing custom bindings are preserved during configuration-only updates; use **Super + /** to see the bindings actually loaded on your machine.
+These are the defaults. Existing custom bindings are preserved during configuration-only updates; use **Super + F1** to see the bindings actually loaded on your machine.
 
 | Shortcut | Action |
 | --- | --- |
 | Super + D | App launcher |
 | Super + C | Control Center |
 | Super + comma | Victoria Settings |
-| Super + / | Shortcut guide |
+| Super + F1 | Shortcut guide |
 | Super + V | Clipboard history |
 | Super + F | Wallpaper picker (on the focused monitor) |
 | Super + Shift + S | Region screenshot |

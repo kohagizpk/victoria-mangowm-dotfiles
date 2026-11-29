@@ -160,7 +160,7 @@ PACKAGES=(
 
     # GTK theming (materia-dark, applied like nwg-look would)
     materia-gtk-theme kvantum kvantum-qt5 kvantum-theme-materia
-    xdg-utils xorg-xrdb sway-audio-idle-inhibit
+    xdg-utils xorg-xrdb sway-audio-idle-inhibit-git
 
     # audio
     pipewire pipewire-pulse pipewire-alsa wireplumber
@@ -193,7 +193,29 @@ step "Packages (${#PACKAGES[@]})"
 info "${PACKAGES[*]}"
 info "Using --noconfirm so this doesn't sit waiting on an easy-to-miss prompt (e.g. picking between multiple providers for the same package)."
 if confirm "Install everything now? (builds -git AUR packages, can take a while)"; then
-    run "$AUR_HELPER" -S --needed --noconfirm "${PACKAGES[@]}"
+    # --noconfirm answers pacman's "Remove <conflicting package>?" with No and aborts,
+    # so packages that replace something already installed get an interactive pass.
+    REPLACING=()
+    while read -r name conflicts; do
+        # -Qq also matches providers; --needed only skips the exact package name.
+        [[ "$(pacman -Qq "$name" 2>/dev/null)" == "$name" ]] && continue
+        for conflict in $conflicts; do
+            conflict="${conflict%%[<>=]*}"
+            if [[ "$conflict" != None ]] && pacman -T "$conflict" >/dev/null 2>&1; then
+                REPLACING+=("$name")
+                break
+            fi
+        done
+    done < <("$AUR_HELPER" -Si "${PACKAGES[@]}" 2>/dev/null | awk -F' *: *' '/^Name/{name=$2} /^Conflicts With/{print name, $2}')
+    UNATTENDED=()
+    for pkg in "${PACKAGES[@]}"; do
+        [[ " ${REPLACING[*]} " == *" $pkg "* ]] || UNATTENDED+=("$pkg")
+    done
+    run "$AUR_HELPER" -S --needed --noconfirm "${UNATTENDED[@]}"
+    if [[ "${#REPLACING[@]}" -gt 0 ]]; then
+        warn "These replace packages you already have; answer y when asked to remove the old ones: ${REPLACING[*]}"
+        run "$AUR_HELPER" -S --needed "${REPLACING[@]}"
+    fi
     ok "Packages installed"
 else
     warn "Skipped. The rest of the script continues, but the environment won't fully work until these are installed manually."
@@ -367,7 +389,7 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
     # separately below (Flatpak, or a manual note) instead of guessed at.
     FEDORA_PACKAGES=(
         mangowm
-        quickshell waybar rofi fuzzel foot kitty fish fastfetch
+        quickshell qt6-qt5compat waybar rofi fuzzel foot kitty fish fastfetch
         nemo pavucontrol nwg-look gtk4-layer-shell python3-pillow
         awww wallust ImageMagick jq swappy wf-recorder zenity cava python3 python3-gobject gtk4
         wl-clipboard cliphist wl-clip-persist
@@ -404,11 +426,11 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
     fi
 
     # Fedora's jetbrains-mono-fonts package is the PLAIN font, not the Nerd
-    # Font build — it doesn't have the icon glyphs waybar/wlogout/rofi use,
+    # Font build — it doesn't have the icon glyphs the Quickshell bar, wlogout and rofi use,
     # so they'd all render as blank boxes. There's no official dnf/COPR
     # package worth depending on here, so grab the real thing straight from
     # the upstream Nerd Fonts releases instead.
-    step "Nerd Font icons (waybar/wlogout glyphs)"
+    step "Nerd Font icons (bar, launcher and wlogout glyphs)"
     mkdir -p "$HOME/.local/share/fonts"
     NF_ZIP="$(mktemp --suffix=.zip)"
     if run curl -fsSL -o "$NF_ZIP" "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.zip"; then
@@ -417,9 +439,9 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
         run fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1
         rm -f "$NF_ZIP"
         ok "JetBrainsMono Nerd Font installed to ~/.local/share/fonts"
-        log_adapt "Fedora's jetbrains-mono-fonts package doesn't include the Nerd Font icon glyphs waybar/wlogout use -> downloaded the real Nerd Font build from the upstream GitHub releases instead of guessing at a COPR"
+        log_adapt "Fedora's jetbrains-mono-fonts package doesn't include the Nerd Font icon glyphs the Quickshell bar and wlogout use -> downloaded the real Nerd Font build from the upstream GitHub releases instead of guessing at a COPR"
     else
-        warn "Couldn't download the Nerd Font — waybar/wlogout icons will show as blank boxes until you install one from https://www.nerdfonts.com"
+        warn "Couldn't download the Nerd Font — bar and wlogout icons will show as blank boxes until you install one from https://www.nerdfonts.com"
     fi
 
 
@@ -525,7 +547,7 @@ if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
 # 4) Packages & services (check `nix search nixpkgs <name>` if any package name differs on your channel):
 { pkgs, ... }: {
   environment.systemPackages = with pkgs; [
-    quickshell waybar rofi fuzzel foot kitty fish fastfetch
+    quickshell kdePackages.qt5compat waybar rofi fuzzel foot kitty fish fastfetch
     nemo pavucontrol nwg-look gtk4-layer-shell
     awww imagemagick jq swappy wf-recorder zenity
     wallust cava (python3.withPackages (ps: [ ps.pygobject3 ps.pillow ]))
@@ -537,7 +559,7 @@ if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
     xfce.xfce4-polkit wlogout wlsunset
     xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
     xwayland
-    jetbrains-mono
+    nerd-fonts.jetbrains-mono  # plain jetbrains-mono lacks the bar/launcher icon glyphs
     noto-fonts-color-emoji
     materia-theme
     # Add optional Discord/Spotify/browser packages yourself on NixOS.

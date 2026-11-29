@@ -15,7 +15,7 @@
 | Super+Shift+S | Capture a region (saved and copied) |
 | Super+L | Lock screen |
 | Super+Shift+P | Toggle visual performance |
-| Super+/ | Shortcut guide |
+| Super+F1 | Shortcut guide |
 | Super+Shift+F | Focus mode |
 
 ## Settings

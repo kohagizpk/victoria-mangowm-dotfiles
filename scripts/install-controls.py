@@ -30,13 +30,15 @@ def install():
             (r'^bind=SUPER,v,spawn,python3 ~/\.config/mango/scripts/clipboard-picker\.py\s*$', f'bind=SUPER,v,spawn,{opener} clipboard'),
             (r'^bind=SUPER,d,spawn,rofi -show drun -theme ~/\.config/mango/config/rofi/theme\.rasi\s*$', f'bind=SUPER,d,spawn,{opener} launcher'),
             (r'^bind=SUPER,f,spawn,waypaper\s*$', 'bind=SUPER,f,spawn,~/.config/mango/scripts/wallpaper-picker.sh'),
-            (r'^bind=SUPER,slash,spawn,python3 ~/\.config/mango/scripts/victoria-controls\.py --shortcuts\s*$', f'bind=SUPER,slash,spawn,{opener} shortcuts'),
+            # "/" lands on Super+Q (ABNT2) or Super+7 (de, pt); F1 is the same key everywhere.
+            (r'^bind=SUPER,slash,spawn,python3 ~/\.config/mango/scripts/victoria-controls\.py --shortcuts\s*$', f'bind=SUPER,F1,spawn,{opener} shortcuts'),
+            (r'^bind=SUPER,slash,spawn,~/\.config/mango/scripts/victoria-open\.sh shortcuts\s*$', f'bind=SUPER,F1,spawn,{opener} shortcuts'),
             (r'^bind=SUPER,comma,spawn,python3 ~/\.config/mango/scripts/victoria-controls\.py\s*$', f'bind=SUPER,comma,spawn,{opener} settings'),
             (r'^bind=SUPER,c,spawn,python3 ~/\.config/mango/scripts/control-center\.py\s*$', f'bind=SUPER,c,spawn,{opener} control'),
         ]:
             text = re.sub(old, new, text, flags=re.M)
         for modifiers, key, command in [
-            ('SUPER', 'slash', f'{opener} shortcuts'),
+            ('SUPER', 'F1', f'{opener} shortcuts'),
             ('SUPER', 'comma', f'{opener} settings'),
             ('SUPER+SHIFT', 'f', 'python3 ~/.config/mango/scripts/victoria-controls.py --focus'),
             ('SUPER', 'c', f'{opener} control'),
