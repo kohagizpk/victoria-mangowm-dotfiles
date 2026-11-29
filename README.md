@@ -2,7 +2,13 @@
 
 A wallpaper-colored Wayland desktop built around [Mango](https://github.com/mangowm/mango). One [Quickshell](https://quickshell.org) process draws the bar, Control Center, settings app, launcher, clipboard history, notifications, on-screen indicators and lock screen, and every piece follows the palette that [Wallust](https://codeberg.org/explosion-mental/wallust) extracts from your wallpaper.
 
-[![Showcase](https://i.ytimg.com/vi/9XtCS1BspUQ/hqdefault.jpg)](https://www.youtube.com/watch?v=9XtCS1BspUQ)
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=9XtCS1BspUQ">
+    <img src="https://i.ytimg.com/vi/9XtCS1BspUQ/maxresdefault.jpg" alt="Showcase" width="900">
+  </a>
+  <br>
+  <a href="https://www.youtube.com/watch?v=9XtCS1BspUQ"><strong>▶Showcase</strong></a>
+</p>
 
 > The video shows an earlier version of the desktop. The layout and colors are the same, but the Control Center, Settings, launcher, notifications and lock screen have since been rebuilt in Quickshell.
 
