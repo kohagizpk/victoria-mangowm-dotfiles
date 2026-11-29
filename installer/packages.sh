@@ -184,6 +184,8 @@ PACKAGES=(
 case "$INIT_SYSTEM" in
     openrc)  PACKAGES+=(elogind-openrc ly ly-openrc power-profiles-daemon-openrc) ;;
     dinit)   PACKAGES+=(elogind-dinit ly ly-dinit power-profiles-daemon-dinit) ;;
+    runit)   PACKAGES+=(elogind-runit ly ly-runit power-profiles-daemon-runit) ;;
+    s6)      PACKAGES+=(elogind-s6 ly ly-s6 power-profiles-daemon-s6) ;;
     systemd) PACKAGES+=(ly) ;;
 esac
 
@@ -209,6 +211,22 @@ if [[ "$INIT_SYSTEM" != "systemd" ]]; then
         dinit)
             sudo dinitctl enable elogind
             log_adapt "Enabled elogind via dinitctl (dinit) — needed for mango to access DRM/input through libseat"
+            ;;
+        runit)
+            if [[ -d /etc/runit/sv/elogind ]]; then
+                sudo ln -sfn /etc/runit/sv/elogind /run/runit/service/elogind
+                log_adapt "Enabled elogind via /run/runit/service/elogind (runit) — needed for mango to access DRM/input through libseat"
+            else
+                warn "runit service /etc/runit/sv/elogind not found — enable elogind manually."
+            fi
+            ;;
+        s6)
+            if [[ -d /etc/s6/sv/elogind ]]; then
+                sudo s6-rc-bundle-update add default elogind 2>/dev/null || warn "Enable elogind in your s6 default bundle manually."
+                log_adapt "Enabled elogind in s6 default bundle — needed for mango to access DRM/input through libseat"
+            else
+                warn "s6 service /etc/s6/sv/elogind not found — enable elogind manually."
+            fi
             ;;
     esac
     ok "elogind configured (if it was already active, the commands above just confirmed that)"
@@ -308,6 +326,26 @@ case "$INIT_SYSTEM" in
         log_adapt "Installed ly + ly-openrc and enabled it as the display manager"
         info "If ly crash-loops with a VT/console error, it's likely the same kind of getty-vs-ly console conflict as on dinit — check what's running on the tty ly wants (usually tty2) with 'rc-status' and free it up in your getty config."
         ;;
+
+    runit)
+        if [[ -d /etc/runit/sv/ly ]]; then
+            sudo ln -sfn /etc/runit/sv/ly /run/runit/service/ly
+            ok "ly enabled as the display manager (runit)"
+            log_adapt "Installed ly + ly-runit and enabled it as the display manager"
+        else
+            warn "runit service /etc/runit/sv/ly not found — enable ly manually."
+        fi
+        ;;
+
+    s6)
+        if [[ -d /etc/s6/sv/ly ]]; then
+            sudo s6-rc-bundle-update add default ly 2>/dev/null || warn "Enable ly in your s6 default bundle manually."
+            ok "ly enabled as the display manager (s6)"
+            log_adapt "Installed ly + ly-s6 and enabled it as the display manager"
+        else
+            warn "s6 service /etc/s6/sv/ly not found — enable ly manually."
+        fi
+        ;;
 esac
 fi
 
@@ -331,18 +369,19 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
         mangowm
         quickshell waybar rofi fuzzel foot kitty fish fastfetch
         nemo pavucontrol nwg-look gtk4-layer-shell python3-pillow
-        awww ImageMagick jq swappy wf-recorder zenity cava python3 python3-gobject gtk4
+        awww wallust ImageMagick jq swappy wf-recorder zenity cava python3 python3-gobject gtk4
+        wl-clipboard cliphist wl-clip-persist
         NetworkManager bluez blueman pulseaudio-utils power-profiles-daemon hyprlock swaylock swayidle
         grim slurp
-        swaync libnotify
-        swayosd brightnessctl pamixer swayidle
+        SwayNotificationCenter libnotify
+        swayosd brightnessctl pamixer
         wlogout wlsunset
         xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
         xorg-x11-server-Xwayland
         jetbrains-mono-fonts google-noto-emoji-color-fonts
         pipewire pipewire-pulseaudio wireplumber
         kvantum materia-kde-kvantum
-        wget jq unzip
+        wget unzip
     )
 
     step "Packages (${#FEDORA_PACKAGES[@]})"
@@ -371,7 +410,7 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
     # the upstream Nerd Fonts releases instead.
     step "Nerd Font icons (waybar/wlogout glyphs)"
     mkdir -p "$HOME/.local/share/fonts"
-    NF_ZIP="$(mktemp -u --suffix=.zip)"
+    NF_ZIP="$(mktemp --suffix=.zip)"
     if run curl -fsSL -o "$NF_ZIP" "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.zip"; then
         mkdir -p "$HOME/.local/share/fonts/JetBrainsMonoNerdFont"
         run unzip -o -q "$NF_ZIP" -d "$HOME/.local/share/fonts/JetBrainsMonoNerdFont"
@@ -483,27 +522,38 @@ if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
 #      services.displayManager.defaultSession = "mango";  # with an existing DM (ly/gdm/sddm), or
 #      services.getty.autologinUser = "your-username"; environment.loginShellInit = ''[ "$(tty)" = /dev/tty1 ] && exec mango'';
 #
-# 4) Packages (best-effort names; check `nix search nixpkgs <name>` for anything missing):
+# 4) Packages & services (check `nix search nixpkgs <name>` if any package name differs on your channel):
 { pkgs, ... }: {
   environment.systemPackages = with pkgs; [
     quickshell waybar rofi fuzzel foot kitty fish fastfetch
     nemo pavucontrol nwg-look gtk4-layer-shell
     awww imagemagick jq swappy wf-recorder zenity
     wallust cava (python3.withPackages (ps: [ ps.pygobject3 ps.pillow ]))
-    gtk4 gobject-introspection networkmanager bluez blueman pulseaudio power-profiles-daemon
+    wl-clipboard cliphist wl-clip-persist
+    gtk4 gobject-introspection blueman pulseaudio power-profiles-daemon
     grim slurp
-    swaync libnotify
+    swaynotificationcenter libnotify
     swayosd brightnessctl pamixer swayidle hyprlock swaylock-effects
-    xfce-polkit wlogout wlsunset
+    xfce.xfce4-polkit wlogout wlsunset
     xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
     xwayland
     jetbrains-mono
-    noto-fonts-emoji
+    noto-fonts-color-emoji
     materia-theme
-    pipewire wireplumber
     # Add optional Discord/Spotify/browser packages yourself on NixOS.
-    wget jq
+    wget
   ];
+
+  # Enable desktop services declaratively:
+  networking.networkmanager.enable = true;
+  hardware.bluetooth.enable = true;
+  security.polkit.enable = true;
+  services.pipewire = {
+    enable = true;
+    alsa.enable = true;
+    pulse.enable = true;
+    wireplumber.enable = true;
+  };
 }
 NIXEOF
     ok "Wrote $NIX_SNIPPET"

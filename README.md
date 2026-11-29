@@ -42,12 +42,12 @@ A wallpaper-colored Wayland desktop built around [Mango](https://github.com/mang
 
 ### Supported systems
 
-| Distribution | Support |
-| --- | --- |
-| Arch, Artix, CachyOS | Primary targets |
-| EndeavourOS and other pacman-based distributions | Installer support; results depend on the distribution |
-| Fedora | Experimental; package coverage is best-effort |
-| NixOS | Experimental; generates a configuration snippet that you integrate and rebuild yourself |
+| Distribution | Init systems | Support |
+| --- | --- | --- |
+| Arch, Artix, CachyOS | `systemd`, `dinit`, `openrc`, `runit`, `s6` | Primary targets |
+| EndeavourOS and other pacman-based distributions | `systemd` (or auto-detected) | Installer support; results depend on the distribution |
+| Fedora | `systemd` | Experimental; package coverage is best-effort |
+| NixOS | `systemd` (declarative) | Experimental; generates `~/mango-nixos-snippet.nix` for you to integrate and rebuild |
 
 Full installations have not been validated on every listed distribution. Automated tests cover configuration and installer behavior, not every package build, login manager or hardware combination.
 
@@ -120,6 +120,15 @@ Run these commands from the repository checkout:
 | `./install.sh --help` | Show available options |
 
 Use the full installer on a fresh machine. Configuration-only mode expects the desktop dependencies to be installed already.
+
+### Distribution notes
+
+- **Arch-based & Artix:** automatically detects `systemd`, `dinit`, `openrc`, `runit` and `s6`. On non-systemd systems it installs the matching `elogind-<init>`, `ly-<init>` and `power-profiles-daemon-<init>` packages, enables `elogind` (required by Mango via `libseat`) and applies the `ly-dinit` console fix when running `dinit`. On Artix, it also offers `artix-archlinux-support` and Arch's `[extra]` repository.
+- **Fedora:** adds the [Terra](https://terra.fyralabs.com) repository (where `mangowm` is packaged), installs packages best-effort via `dnf`, downloads **JetBrainsMono Nerd Font** to `~/.local/share/fonts` (so bar/launcher icons render properly), and offers the `swaylock-effects` COPR. Any package unavailable on your Fedora release is reported at the end without aborting.
+- **NixOS:** never runs imperative package installs or edits `/etc/grub.d`. Running `./install.sh` writes `~/mango-nixos-snippet.nix` with the required packages and declarative services (`pipewire`, `networkmanager`, `bluetooth`, `polkit`) plus `mangowm` flake instructions, and then offers to deploy your user dotfiles:
+  1. Run `./install.sh` to generate `~/mango-nixos-snippet.nix` (and optionally deploy dotfiles right away).
+  2. Merge `~/mango-nixos-snippet.nix` into your `flake.nix` / `configuration.nix` and run `sudo nixos-rebuild switch`.
+  3. If you skipped file deployment in step 1, run `./install.sh --config-only` and `./install.sh --diagnose`.
 
 ## First login
 

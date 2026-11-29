@@ -329,6 +329,10 @@ detect_init() {
         echo dinit
     elif [[ -d /run/openrc ]] || command -v rc-service >/dev/null 2>&1; then
         echo openrc
+    elif [[ -d /run/runit || -d /etc/runit ]] || command -v sv >/dev/null 2>&1; then
+        echo runit
+    elif [[ -d /etc/s6 ]] || command -v s6-rc >/dev/null 2>&1; then
+        echo s6
     else
         echo unknown
     fi
@@ -344,14 +348,18 @@ else
         echo "    1) systemd"
         echo "    2) OpenRC"
         echo "    3) dinit"
+        echo "    4) runit"
+        echo "    5) s6"
         reply=""
-        while [[ "$reply" != "1" && "$reply" != "2" && "$reply" != "3" ]]; do
-            read -rp "Which one do you use? [1-3]: " reply
+        while [[ "$reply" != "1" && "$reply" != "2" && "$reply" != "3" && "$reply" != "4" && "$reply" != "5" ]]; do
+            read -rp "Which one do you use? [1-5]: " reply
         done
         case "$reply" in
             1) INIT_SYSTEM="systemd" ;;
             2) INIT_SYSTEM="openrc" ;;
             3) INIT_SYSTEM="dinit" ;;
+            4) INIT_SYSTEM="runit" ;;
+            5) INIT_SYSTEM="s6" ;;
         esac
     fi
 fi
