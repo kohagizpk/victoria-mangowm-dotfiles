@@ -96,8 +96,8 @@ def main():
     if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:
         print(json.dumps({'ok': False, 'error': 'Unknown command'}))
         return 2
-    argument = json.loads(sys.argv[2]) if len(sys.argv) > 2 else None
     try:
+        argument = json.loads(sys.argv[2]) if len(sys.argv) > 2 else None
         print(json.dumps({'ok': True, 'data': COMMANDS[sys.argv[1]](argument)}, ensure_ascii=False))
         return 0
     except Exception as exc:  # report every failure to the UI instead of a traceback

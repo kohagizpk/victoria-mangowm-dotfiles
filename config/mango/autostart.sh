@@ -9,7 +9,7 @@ export LC_MESSAGES=C.UTF-8
 export LC_TIME=C.UTF-8
 export GTK_THEME=Materia-dark-compact
 export QT_STYLE_OVERRIDE=kvantum
-export XCURSOR_THEME=Animated-Mew-Cursor
+export XCURSOR_THEME=VictoriaScaled-Samuel-Noticias-Cursor-24
 export XCURSOR_SIZE=24
 export XDG_CURRENT_DESKTOP=wlroots
 export XDG_SESSION_TYPE=wayland
@@ -48,23 +48,32 @@ pgrep -x pipewire-pulse >/dev/null || pipewire-pulse &
 # bar-launch.sh starts swaync + swayosd only for Waybar.
 
 # ---------- Clipboard ----------
-wl-clip-persist --clipboard regular --reconnect-tries 0 >/dev/null 2>&1 &
-wl-paste --type text --watch cliphist store >/dev/null 2>&1 &
-wl-paste --type image --watch cliphist store >/dev/null 2>&1 &
+uid=$(id -u)
+if command -v wl-clip-persist >/dev/null 2>&1; then
+    pgrep -u "$uid" -x wl-clip-persist >/dev/null || wl-clip-persist --clipboard regular --reconnect-tries 0 >/dev/null 2>&1 &
+fi
+if command -v wl-paste >/dev/null 2>&1 && command -v cliphist >/dev/null 2>&1; then
+    pgrep -u "$uid" -f 'wl-paste --type text --watch cliphist store' >/dev/null || wl-paste --type text --watch cliphist store >/dev/null 2>&1 &
+    pgrep -u "$uid" -f 'wl-paste --type image --watch cliphist store' >/dev/null || wl-paste --type image --watch cliphist store >/dev/null 2>&1 &
+fi
 
 # ---------- Serviços auxiliares ----------
 # autenticação gráfica (pkexec etc.)
 if command -v xfce-polkit >/dev/null 2>&1; then
-    pgrep -x xfce-polkit >/dev/null || xfce-polkit >/dev/null 2>&1 &
+    pgrep -u "$uid" -x xfce-polkit >/dev/null || xfce-polkit >/dev/null 2>&1 &
 elif [ -x /usr/lib/xfce-polkit/xfce-polkit ]; then
-    pgrep -f xfce-polkit >/dev/null || /usr/lib/xfce-polkit/xfce-polkit >/dev/null 2>&1 &
+    pgrep -u "$uid" -f xfce-polkit >/dev/null || /usr/lib/xfce-polkit/xfce-polkit >/dev/null 2>&1 &
 fi
 # não suspende enquanto toca áudio
-sway-audio-idle-inhibit >/dev/null 2>&1 &
+if command -v sway-audio-idle-inhibit >/dev/null 2>&1; then
+    pgrep -u "$uid" -x sway-audio-idle-inhibit >/dev/null || sway-audio-idle-inhibit >/dev/null 2>&1 &
+fi
 
 # ---------- DPI do XWayland ----------
 # Scale 1 is the portable default; customize DPI if needed.
-echo "Xft.dpi: 96" | xrdb -merge
+if [ -n "${DISPLAY:-}" ] && command -v xrdb >/dev/null 2>&1; then
+    echo "Xft.dpi: 96" | xrdb -merge
+fi
 
 # ---------- Apps (chosen by install.sh) ----------
 if [ -r "$HOME/.config/mango/apps.conf" ]; then
@@ -81,3 +90,8 @@ fi
 
 # Personal startup commands stay outside managed files.
 [ ! -r "$HOME/.config/mango/local/autostart.sh" ] || sh "$HOME/.config/mango/local/autostart.sh" &
+
+# Show guided setup until the user completes it.
+python3 "$HOME/.config/mango/scripts/victoria-controls.py" --first-run &
+
+python3 "$HOME/.config/mango/scripts/session-controls.py" idle-restart &

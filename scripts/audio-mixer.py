@@ -148,7 +148,8 @@ def main(mode):
             device=devices[index];self.edited=time.monotonic()
             def work():
                 pactl('set-default-source' if mode=='mic' else 'set-default-sink',device['name'])
-                current=json.loads(pactl('-f','json','list','source-outputs')) if mode=='mic' else streams
+                stream_type='source-outputs' if mode=='mic' else 'sink-inputs'
+                current=json.loads(pactl('-f','json','list',stream_type))
                 for stream in current:
                     try:pactl('move-source-output' if mode=='mic' else 'move-sink-input',stream['index'],device['name'])
                     except RuntimeError:pass # A stream may finish during the move.

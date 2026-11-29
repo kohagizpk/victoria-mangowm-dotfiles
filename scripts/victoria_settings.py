@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -56,10 +57,12 @@ END = '# END VICTORIA SETTINGS'
 
 def atomic(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
     fd, tmp = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, 'w') as stream:
             stream.write(text)
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     finally:
         Path(tmp).unlink(missing_ok=True)
@@ -244,10 +247,11 @@ def save_appearance(values):
             text = re.sub(r'/\* VICTORIA FONT \*/.*?/\* END FONT \*/', '', p.read_text(), flags=re.S)
             atomic(p, text.rstrip() + f'\n/* VICTORIA FONT */\n* {{ font: "JetBrainsMono Nerd Font {v["font_size"]}"; }}\n/* END FONT */\n')
         p = MANGO / 'waybar/config.jsonc'
-        text, count = re.subn(r'("position"\s*:\s*")[^"]+("\s*[,}])', lambda m: m[1] + v['bar_position'] + m[2], p.read_text())
-        if not count:
-            raise ValueError('Waybar has no position field to change.')
-        atomic(p, text)
+        if p.exists():
+            text, count = re.subn(r'("position"\s*:\s*")[^"]+("\s*[,}])', lambda m: m[1] + v['bar_position'] + m[2], p.read_text())
+            if not count:
+                raise ValueError('Waybar has no position field to change.')
+            atomic(p, text)
         p = HOME / '.config/swaync/config.json'
         if p.exists():
             notifications = json.loads(p.read_text())
@@ -274,7 +278,10 @@ def save_appearance(values):
                 pass
     except Exception:
         restore(before)
-        reload_ui()
+        try:
+            reload_ui()
+        except Exception:
+            pass
         raise
 
 
@@ -433,12 +440,13 @@ def apply_setup(keyboard, layout, scale, terminal, browser, secondary='None', sw
             atomic(paths[1], display_rules(scale))
         elif layout != 'Keep current':
             raise ValueError('Unsupported monitor layout.')
-        text = paths[2].read_text()
-        for key, app in [('Return', terminal), ('w', browser)]:
-            if app != 'Keep current':
-                text = re.sub(r'^bind=SUPER,' + key + r',.*\n?', '', text, flags=re.M)
-                text += f'\nbind=SUPER,{key},spawn,{app}\n'
-        atomic(paths[2], text)
+        if paths[2].exists():
+            text = paths[2].read_text()
+            for key, app in [('Return', terminal), ('w', browser)]:
+                if app != 'Keep current':
+                    text = re.sub(r'^bind=SUPER,' + key + r',.*\n?', '', text, flags=re.M)
+                    text += f'\nbind=SUPER,{key},spawn,{app}\n'
+            atomic(paths[2], text)
         check_mango()
         return before
     except Exception:
@@ -493,12 +501,18 @@ def round_avatar():
     if not shutil.which('magick'):
         return None
     AVATAR_ROUND.parent.mkdir(parents=True, exist_ok=True)
-    tmp = AVATAR_ROUND.with_suffix('.tmp.png')
-    # White disc as the opacity mask -> transparent corners.
-    command(['magick', str(AVATAR), '-resize', '256x256', '(', '+clone', '-threshold', '101%', '-fill', 'white',
-             '-draw', 'circle 127.5,127.5 127.5,0', ')', '-alpha', 'off', '-compose', 'CopyOpacity', '-composite',
-             str(tmp)], timeout=30)
-    os.replace(tmp, AVATAR_ROUND)
+    fd, tmp_name = tempfile.mkstemp(prefix='.avatar-round-', suffix='.png', dir=AVATAR_ROUND.parent)
+    os.close(fd)
+    tmp = Path(tmp_name)
+    try:
+        # White disc as the opacity mask -> transparent corners.
+        command(['magick', str(AVATAR), '-resize', '256x256', '(', '+clone', '-threshold', '101%', '-fill', 'white',
+                 '-draw', 'circle 127.5,127.5 127.5,0', ')', '-alpha', 'off', '-compose', 'CopyOpacity', '-composite',
+                 str(tmp)], timeout=30)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, AVATAR_ROUND)
+    finally:
+        tmp.unlink(missing_ok=True)
     return AVATAR_ROUND
 
 

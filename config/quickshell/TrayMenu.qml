@@ -14,10 +14,10 @@ PanelWindow {
     visible: handles.length > 0
     screen: targetScreen
     anchors { top:app.prefs.bar_position!=="bottom";bottom:app.prefs.bar_position==="bottom";left:true }
-    margins {top:app.barHeight+4;bottom:app.barHeight+4;left:Math.max(6,Math.min(anchorX,screen.width-implicitWidth-6))}
+    margins {top:app.barHeight+4;bottom:app.barHeight+4;left:Math.max(6,Math.min(anchorX,(screen?screen.width:1920)-implicitWidth-6))}
     exclusionMode:ExclusionMode.Ignore
     implicitWidth:280
-    implicitHeight:Math.min(screen.height-60,content.implicitHeight+16)
+    implicitHeight:Math.min((screen?screen.height:1080)-60,content.implicitHeight+16)
     color:"transparent"
     WlrLayershell.namespace:"victoria-tray-menu"
     WlrLayershell.keyboardFocus:WlrKeyboardFocus.OnDemand

@@ -11,9 +11,7 @@ PanelWindow {
     color: "transparent"
     property int speed: 5000
 
-    aboveWindows: true
-    exclusionMode: "Ignore"
-    exclusiveZone: 1
+    exclusionMode: ExclusionMode.Ignore
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
@@ -82,7 +80,7 @@ PanelWindow {
         id: folderModel
         folder: "file://" + configs.wallpaper_path.replace("~", Quickshell.env("HOME"))
         showDirs: false
-        nameFilters: ["*.png", "*.jpg", "*.jpeg"].concat(
+        nameFilters: ["*.png", "*.jpg", "*.jpeg", "*.webp"].concat(
             main.videoExtensions.map(function(ext) { return "*." + ext; })
         )
         sortField: FolderListModel.Name

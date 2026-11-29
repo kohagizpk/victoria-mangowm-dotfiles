@@ -270,13 +270,15 @@ class MediaPlayer(Gtk.Application):
         self.record.playing = playing
         self.title.set_text(meta.get('xesam:title') or 'No music playing')
         self.title.set_tooltip_text(self.title.get_text())
-        self.artist.set_text(' · '.join(meta.get('xesam:artist', [])) or ('Unknown artist' if props else 'Open your music player to get started'))
+        raw_artist = meta.get('xesam:artist')
+        artist_text = ' · '.join(str(a) for a in raw_artist if a) if isinstance(raw_artist, (list, tuple)) else str(raw_artist or '')
+        self.artist.set_text(artist_text or ('Unknown artist' if props else 'Open your music player to get started'))
         self.artist.set_tooltip_text(self.artist.get_text())
         self.buttons['PlayPause'].set_icon_name('media-playback-pause-symbolic' if playing else 'media-playback-start-symbolic')
         for method, capability in [('Previous', 'CanGoPrevious'), ('Next', 'CanGoNext'), ('PlayPause', 'CanPause' if playing else 'CanPlay')]:
             self.buttons[method].set_sensitive(bool(props.get('CanControl', False) and props.get(capability, False)))
-        length = max(0, meta.get('mpris:length', 0))
-        position = max(0, props.get('Position', 0))
+        length = max(0, meta.get('mpris:length') or 0)
+        position = max(0, props.get('Position') or 0)
         self.progress.set_fraction(min(1, position / length) if length else 0)
         def clock(value):
             seconds = int(value / 1000000)
@@ -302,7 +304,7 @@ class MediaPlayer(Gtk.Application):
                     data = stream.read(8 * 1024 * 1024 + 1)
             if data and len(data) <= 8 * 1024 * 1024:
                 GLib.idle_add(self.apply_art, url, data)
-        except (OSError, ValueError):
+        except Exception:
             pass
 
     def apply_art(self, url, data):

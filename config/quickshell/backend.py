@@ -37,11 +37,13 @@ def cached(*args, ttl=15):
 
 def find_sensor():
     """Resolve the CPU temperature file once instead of globbing every sample."""
-    for hwmon in Path('/sys/class/hwmon').glob('hwmon*'):
+    for hwmon in sorted(Path('/sys/class/hwmon').glob('hwmon*')):
         try:
             if (hwmon / 'name').read_text().strip() in SENSORS:
-                return next(hwmon.glob('temp*_input'))
-        except (OSError, StopIteration):
+                inputs = sorted(hwmon.glob('temp*_input'))
+                if inputs:
+                    return inputs[0]
+        except OSError:
             continue
     return None
 
@@ -72,7 +74,12 @@ class Sampler:
 
     def network(self):
         devices = cached('nmcli', '-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'device').splitlines()
-        connection = next((line.split(':', 3) for line in devices if ':connected:' in line), [])
+        connection = []
+        for line in devices:
+            parts = [p.replace(r'\:', ':').replace(r'\\', '\\') for p in re.split(r'(?<!\\):', line, maxsplit=3)]
+            if len(parts) == 4 and parts[2] == 'connected':
+                connection = parts
+                break
         if not connection:
             self.net_previous = None
             return 'Offline', ''
@@ -86,7 +93,7 @@ class Sampler:
             if self.net_previous and self.net_previous[0] == iface:
                 _, then, old_rx, old_tx = self.net_previous
                 span = max(0.01, now - then)
-                rates = f' · {(tx - old_tx) / span / 1024:.1f} KiB/s ↑ · {(rx - old_rx) / span / 1024:.1f} KiB/s ↓'
+                rates = f' · {max(0, tx - old_tx) / span / 1024:.1f} KiB/s ↑ · {max(0, rx - old_rx) / span / 1024:.1f} KiB/s ↓'
             self.net_previous = (iface, now, rx, tx)
             break
         address = cached('ip', '-4', '-brief', 'address', 'show', iface, ttl=30).split()

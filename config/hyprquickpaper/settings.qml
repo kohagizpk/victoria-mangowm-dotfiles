@@ -11,9 +11,7 @@ PanelWindow {
     color: "transparent"
 
     anchors { top: true; bottom: true; left: true; right: true }
-    aboveWindows: true
-    exclusionMode: "Ignore"
-    exclusiveZone: 1
+    exclusionMode: ExclusionMode.Ignore
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive

@@ -4,11 +4,16 @@ import os
 import subprocess
 import sys
 import threading
-import gi
-gi.require_version('Gtk','4.0')
-from gi.repository import Gtk,GLib
+try:
+    import gi
+    gi.require_version('Gtk','4.0')
+    from gi.repository import Gtk,GLib
+except (ImportError,ValueError) as exc:
+    sys.exit(f'GTK4 is required for wifi-connect.py: {exc}')
 
 def main():
+    if len(sys.argv)<4:
+        sys.exit('Usage: wifi-connect.py <bssid> <device> <ssid>')
     bssid,device,ssid=sys.argv[1:4]
     app=Gtk.Application(application_id='io.victoria.Wifi')
     def activate(app):

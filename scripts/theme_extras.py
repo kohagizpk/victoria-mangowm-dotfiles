@@ -5,11 +5,25 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import tempfile
 
 HOME=Path.home()
 CONFIG=HOME/'.config'
 STATE=Path(os.environ.get('XDG_STATE_HOME') or HOME/'.local/state')/'victoria/theme-originals'
+
+
+def _atomic(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 def write(path,text):
@@ -19,11 +33,7 @@ def write(path,text):
     backup=STATE/relative
     if path.exists() and not backup.exists():
         backup.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(path,backup)
-    fd,tmp=tempfile.mkstemp(dir=path.parent)
-    try:
-        with os.fdopen(fd,'w') as stream:stream.write(text)
-        os.replace(tmp,path)
-    finally:Path(tmp).unlink(missing_ok=True)
+    _atomic(path, text)
 
 
 def block(path,body,css=False):
@@ -42,8 +52,8 @@ def performance_assets(colors, directory=None):
         fill=accent if state=='on' else fg
         opacity='1' if state=='on' else '0.12'
         cx=20 if state=='on' else 8
-        (directory/f'performance-{state}.svg').write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="28" height="18"><rect y="3" width="28" height="12" rx="6" fill="{fill}" fill-opacity="{opacity}"/><circle cx="{cx}" cy="9" r="8" fill="{fg}"/></svg>')
-    (directory/'performance-label.svg').write_text(f'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="18"><text x="0" y="13" font-family="JetBrainsMono Nerd Font,monospace" font-size="12" fill="{fg}">Visual performance</text></svg>')
+        _atomic(directory/f'performance-{state}.svg', f'<svg xmlns="http://www.w3.org/2000/svg" width="28" height="18"><rect y="3" width="28" height="12" rx="6" fill="{fill}" fill-opacity="{opacity}"/><circle cx="{cx}" cy="9" r="8" fill="{fg}"/></svg>')
+    _atomic(directory/'performance-label.svg', f'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="18"><text x="0" y="13" font-family="JetBrainsMono Nerd Font,monospace" font-size="12" fill="{fg}">Visual performance</text></svg>')
 
 
 def power_icons(colors, directory=None):
@@ -59,7 +69,7 @@ def power_icons(colors, directory=None):
     }
     for name,shape in shapes.items():
         icon='<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><g fill="none" stroke="'+colors['color5']+'" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">'+shape.replace('{accent}',colors['color5'])+'</g></svg>'
-        (directory/(name+'.svg')).write_text(icon)
+        _atomic(directory/(name+'.svg'), icon)
 
 
 def apply(colors):

@@ -8,16 +8,13 @@ IFS=$'\n\t'
 
 GRUB_THEME='ultrakill-grub-theme'
 
-# Change to temporary directory
-cd $(mktemp -d)
-
 # Pre-authorise sudo
-sudo echo
+sudo -v
 
 
 # Detect distro and set GRUB location and update method
 GRUB_DIR='grub'
-UPDATE_GRUB=''
+UPDATE_GRUB=()
 BOOT_MODE='legacy'
 
 if [[ -d /boot/efi && -d /sys/firmware/efi ]]; then
@@ -30,42 +27,37 @@ if [[ -e /etc/os-release ]]; then
 
     ID=""
     ID_LIKE=""
+    # shellcheck source=/dev/null
     source /etc/os-release
 
     if [[ "$ID" =~ (debian|ubuntu|solus|void) || \
           "$ID_LIKE" =~ (debian|ubuntu|void) ]]; then
 
-        UPDATE_GRUB='update-grub'
+        UPDATE_GRUB=(update-grub)
 
     elif [[ "$ID" =~ (arch|gentoo|artix) || \
             "$ID_LIKE" =~ (^arch|gentoo|^artix) ]]; then
 
-        UPDATE_GRUB="grub-mkconfig -o /boot/${GRUB_DIR}/grub.cfg"
+        UPDATE_GRUB=(grub-mkconfig -o "/boot/${GRUB_DIR}/grub.cfg")
 
     elif [[ "$ID" =~ (centos|fedora|opensuse) || \
             "$ID_LIKE" =~ (fedora|rhel|suse) ]]; then
 
         GRUB_DIR='grub2'
-        UPDATE_GRUB="grub2-mkconfig -o /boot/${GRUB_DIR}/grub.cfg"
-
-        # BLS etries have 'kernel' class, copy corresponding icon
-        if [[ -d /boot/loader/entries && -e icons/${ID}.png ]]; then
-            cp icons/${ID}.png icons/kernel.png
-        fi
+        UPDATE_GRUB=(grub2-mkconfig -o "/boot/${GRUB_DIR}/grub.cfg")
     fi
 fi
 
-echo 'Creating GRUB themes directory'
-sudo rm -r -p /boot/${GRUB_DIR}/themes/${GRUB_THEME}
+echo 'Removing GRUB theme directory'
+sudo rm -rf "/boot/${GRUB_DIR}/themes/${GRUB_THEME}"
 
-echo 'Removing other themes from GRUB config'
+echo 'Backing up and cleaning GRUB config'
+sudo cp -a /etc/default/grub "/etc/default/grub.bak.$(date +%Y%m%d%H%M%S)"
 sudo sed -i '/^GRUB_THEME=/d' /etc/default/grub
 
-cd
-
 echo 'Updating GRUB'
-if [[ $UPDATE_GRUB ]]; then
-    eval sudo "$UPDATE_GRUB"
+if (( ${#UPDATE_GRUB[@]} > 0 )); then
+    sudo "${UPDATE_GRUB[@]}"
 else
     cat << '    EOF'
     --------------------------------------------------------------------------------

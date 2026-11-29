@@ -14,10 +14,12 @@ Item {
         queue = queue.concat([{ command: command, argument: argument, done: done }])
         if (current === null) next()
     }
+    property string pendingOutput: ""
     function next() {
         if (current !== null || queue.length === 0) return
         current = queue[0]
         queue = queue.slice(1)
+        pendingOutput = ""
         proc.command = ["python3", "-B", script, current.command]
             .concat(current.argument === undefined ? [] : [JSON.stringify(current.argument)])
         proc.running = true
@@ -25,16 +27,16 @@ Item {
 
     Process {
         id: proc
-        // Finish on end-of-output, which also fires when the script crashes.
         stdout: StdioCollector {
-            onStreamFinished: {
-                let result
-                try { result = JSON.parse(text) } catch (e) { result = { ok: false, error: text.trim() || "No response from victoria-cli.py" } }
-                const job = cli.current
-                cli.current = null
-                if (job && job.done) job.done(result)
-                Qt.callLater(cli.next)
-            }
+            onStreamFinished: cli.pendingOutput = text
+        }
+        onExited: {
+            let result
+            try { result = JSON.parse(cli.pendingOutput) } catch (e) { result = { ok: false, error: cli.pendingOutput.trim() || "No response from victoria-cli.py" } }
+            const job = cli.current
+            cli.current = null
+            if (job && job.done) job.done(result)
+            Qt.callLater(cli.next)
         }
     }
 }

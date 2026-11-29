@@ -8,6 +8,7 @@ IFS=$'\n\t'
 
 GRUB_THEME='ultrakill-grub-theme'
 INSTALLER_LANG='English'
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Check dependencies
 INSTALLER_DEPENDENCIES=(
@@ -15,24 +16,24 @@ INSTALLER_DEPENDENCIES=(
     'sed'
     'sort'
     'sudo'
-    'tar'
     'tee'
     'tr'
-    'wget'
 )
 
 for i in "${INSTALLER_DEPENDENCIES[@]}"; do
-    command -v $i > /dev/null 2>&1 || {
+    command -v "$i" > /dev/null 2>&1 || {
         echo >&2 "'$i' command is required, but not available. Aborting.";
         exit 1;
     }
 done
 
-# Change to temporary directory
-cd $(mktemp -d)
+# Stage theme files in a temporary directory
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+cd "$tmpdir"
 
 # Pre-authorise sudo
-sudo echo
+sudo -v
 
 # Select language, optional
 declare -A INSTALLER_LANGS=(
@@ -58,11 +59,11 @@ declare -A INSTALLER_LANGS=(
 if [[ ${1:-} == "--lang" && -v 2 && -v INSTALLER_LANGS[$2] ]]; then
     INSTALLER_LANG=$2
 else
-    INSTALLER_LANG_NAMES=($(echo ${!INSTALLER_LANGS[*]} | tr ' ' '\n' | sort -n))
+    mapfile -t INSTALLER_LANG_NAMES < <(printf '%s\n' "${!INSTALLER_LANGS[@]}" | sort)
 
     PS3='Please select language #: '
     select l in "${INSTALLER_LANG_NAMES[@]}"; do
-        if [[ -v INSTALLER_LANGS[$l] ]]; then
+        if [[ -n "${l:-}" && -v INSTALLER_LANGS[$l] ]]; then
             INSTALLER_LANG=$l
             break
         else
@@ -71,8 +72,8 @@ else
     done < /dev/tty
 fi
 
-echo 'Fetching and unpacking theme'
-wget -O - https://github.com/YouStones/${GRUB_THEME}/archive/master.tar.gz | tar -xzf - --strip-components=1
+echo 'Staging local theme assets'
+cp -a "$SCRIPT_DIR/theme.txt" "$SCRIPT_DIR/item" "$SCRIPT_DIR"/*.pf2 "$SCRIPT_DIR"/*.png "$tmpdir/"
 
 if [[ "$INSTALLER_LANG" != "English" ]]; then
     echo "Changing language to ${INSTALLER_LANG}"
@@ -82,7 +83,7 @@ fi
 
 # Detect distro and set GRUB location and update method
 GRUB_DIR='grub'
-UPDATE_GRUB=''
+UPDATE_GRUB=()
 BOOT_MODE='legacy'
 
 if [[ -d /boot/efi && -d /sys/firmware/efi ]]; then
@@ -95,59 +96,59 @@ if [[ -e /etc/os-release ]]; then
 
     ID=""
     ID_LIKE=""
+    # shellcheck source=/dev/null
     source /etc/os-release
 
     if [[ "$ID" =~ (debian|ubuntu|solus|void) || \
           "$ID_LIKE" =~ (debian|ubuntu|void) ]]; then
 
-        UPDATE_GRUB='update-grub'
+        UPDATE_GRUB=(update-grub)
 
     elif [[ "$ID" =~ (arch|gentoo|artix) || \
             "$ID_LIKE" =~ (^arch|gentoo|^artix) ]]; then
 
-        UPDATE_GRUB="grub-mkconfig -o /boot/${GRUB_DIR}/grub.cfg"
+        UPDATE_GRUB=(grub-mkconfig -o "/boot/${GRUB_DIR}/grub.cfg")
 
     elif [[ "$ID" =~ (centos|fedora|opensuse) || \
             "$ID_LIKE" =~ (fedora|rhel|suse) ]]; then
 
         GRUB_DIR='grub2'
-        UPDATE_GRUB="grub2-mkconfig -o /boot/${GRUB_DIR}/grub.cfg"
+        UPDATE_GRUB=(grub2-mkconfig -o "/boot/${GRUB_DIR}/grub.cfg")
 
-        # BLS etries have 'kernel' class, copy corresponding icon
-        if [[ -d /boot/loader/entries && -e icons/${ID}.png ]]; then
-            cp icons/${ID}.png icons/kernel.png
+        # BLS entries have 'kernel' class, copy corresponding icon
+        if [[ -d /boot/loader/entries && -e "icons/${ID}.png" ]]; then
+            cp "icons/${ID}.png" icons/kernel.png
         fi
     fi
 fi
 
 echo 'Creating GRUB themes directory'
-sudo mkdir -p /boot/${GRUB_DIR}/themes/${GRUB_THEME}
+sudo mkdir -p "/boot/${GRUB_DIR}/themes/${GRUB_THEME}"
 
 echo 'Copying theme to GRUB themes directory'
-sudo cp -r * /boot/${GRUB_DIR}/themes/${GRUB_THEME}
+sudo cp -a "$tmpdir"/. "/boot/${GRUB_DIR}/themes/${GRUB_THEME}/"
+
+echo 'Backing up GRUB config'
+sudo cp -a /etc/default/grub "/etc/default/grub.bak.$(date +%Y%m%d%H%M%S)"
 
 echo 'Removing other themes from GRUB config'
 sudo sed -i '/^GRUB_THEME=/d' /etc/default/grub
 
 echo 'Making sure GRUB uses graphical output'
-sudo sed -i 's/^\(GRUB_TERMINAL\w*=.*\)/#\1/' /etc/default/grub
+sudo sed -i 's/^\(GRUB_TERMINAL_OUTPUT=.*\)/#\1/' /etc/default/grub
 
 echo 'Removing empty lines at the end of GRUB config' # optional
 sudo sed -i -e :a -e '/^\n*$/{$d;N;};/\n$/ba' /etc/default/grub
 
 echo 'Adding new line to GRUB config just in case' # optional
-echo | sudo tee -a /etc/default/grub
+echo | sudo tee -a /etc/default/grub >/dev/null
 
 echo 'Adding theme to GRUB config'
-echo "GRUB_THEME=/boot/${GRUB_DIR}/themes/${GRUB_THEME}/theme.txt" | sudo tee -a /etc/default/grub
-
-echo 'Removing theme installation files'
-rm -rf "$PWD"
-cd
+echo "GRUB_THEME=/boot/${GRUB_DIR}/themes/${GRUB_THEME}/theme.txt" | sudo tee -a /etc/default/grub >/dev/null
 
 echo 'Updating GRUB'
-if [[ $UPDATE_GRUB ]]; then
-    eval sudo "$UPDATE_GRUB"
+if (( ${#UPDATE_GRUB[@]} > 0 )); then
+    sudo "${UPDATE_GRUB[@]}"
 else
     cat << '    EOF'
     --------------------------------------------------------------------------------

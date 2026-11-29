@@ -620,6 +620,7 @@ PanelWindow {
                     opacity: 0.55; font.pixelSize: 11
                     text: "Preview: " + Qt.formatDateTime(win.app.now, (win.v("clock_24h") ? "HH:mm" : "hh:mm") + (win.v("clock_seconds") ? ":ss" : "") + (win.v("clock_24h") ? "" : " AP"))
                 }
+            }
             Card {
                 app: win.app; title: "Weather"; icon: "󰖐"; hint: "Shown in the bar and the calendar. Uses wttr.in every 30 minutes; that service sees your IP address and the city."
                 SettingRow {
@@ -643,7 +644,6 @@ PanelWindow {
                     opacity: 0.6; font.pixelSize: 11
                     text: win.app.weather ? win.app.weather.icon + "  " + win.app.weather.temp + "° · " + win.app.weather.desc + " · " + win.app.weather.area : "Loading…"
                 }
-            }
             }
         }
     }

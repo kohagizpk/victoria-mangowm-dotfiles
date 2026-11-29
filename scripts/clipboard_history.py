@@ -48,7 +48,14 @@ def choose(rows):
                         loader=GdkPixbuf.PixbufLoader()
                         def size_ready(loader,w,h):
                             scale=min(72/w,54/h,1);loader.set_size(max(1,int(w*scale)),max(1,int(h*scale)))
-                        loader.connect('size-prepared',size_ready);loader.write(decoded.stdout);loader.close();pixbuf=loader.get_pixbuf()
+                        loader.connect('size-prepared',size_ready)
+                        try:
+                            loader.write(decoded.stdout)
+                        finally:
+                            try:loader.close()
+                            except Exception:pass
+                        pixbuf=loader.get_pixbuf()
+                        if pixbuf is None:return
                         def done():
                             if serial[0]==generation:
                                 picture.set_paintable(Gdk.Texture.new_for_pixbuf(pixbuf));label.set_text('Image')

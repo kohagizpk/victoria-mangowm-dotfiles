@@ -4,7 +4,9 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
+import tempfile
 
 
 def parse(text):
@@ -104,7 +106,10 @@ def current():
     home = Path.home()
     state = Path(os.environ.get('XDG_STATE_HOME') or home / '.local/state') / 'victoria/focus.json'
     settings = home / '.config/mango/local/settings.json'
-    preferences = json.loads(settings.read_text()) if settings.exists() else {}
+    try:
+        preferences = json.loads(settings.read_text()) if settings.exists() else {}
+    except (OSError, ValueError):
+        preferences = {}
     content = build((home / '.config/mango/waybar/config.jsonc').read_text(), state.exists(),
                     any(Path('/sys/class/power_supply').glob('BAT*')), preferences)
     data = json.loads(content)
@@ -127,4 +132,16 @@ def current():
 
 
 if __name__ == '__main__':
-    Path(sys.argv[1]).write_text(current())
+    if len(sys.argv) < 2:
+        sys.exit('Usage: bar_config.py <output-path>')
+    target = Path(sys.argv[1])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
+    fd, tmp = tempfile.mkstemp(dir=target.parent)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(current())
+        os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    finally:
+        Path(tmp).unlink(missing_ok=True)

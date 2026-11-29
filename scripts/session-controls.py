@@ -75,7 +75,10 @@ def hyprlock_config():
         import theme
         image=theme.saved_wallpaper()
         link=RUNTIME/'wallpaper'
-        link.unlink(missing_ok=True);link.symlink_to(image)
+        tmp_link=RUNTIME/f'.wallpaper.{os.getpid()}'
+        tmp_link.unlink(missing_ok=True)
+        tmp_link.symlink_to(image)
+        os.replace(tmp_link,link)
         background=str(link)
     except (OSError,RuntimeError):pass
     template=template.replace('@WALLPAPER@',background)
@@ -105,15 +108,18 @@ def quickshell_lock():
 
 def lock_screen():
     RUNTIME.mkdir(parents=True,exist_ok=True)
-    # Prefer the Quickshell lock screen; hyprlock/swaylock remain the fallback (Waybar setups).
-    if quickshell_lock():return
     with (RUNTIME/'locking.lock').open('w') as guard:
         fcntl.flock(guard,fcntl.LOCK_EX)
+        # Prefer the Quickshell lock screen; hyprlock/swaylock remain the fallback (Waybar setups).
+        if quickshell_lock():return
         state=RUNTIME/'hyprlock.json'
         if state.exists():
-            data=json.loads(state.read_text())
-            if process_token(data['pid'])==data['start']:
-                return  # This record is only written after the compositor confirms locking.
+            try:
+                data=json.loads(state.read_text())
+                if process_token(data['pid'])==data['start']:
+                    return  # This record is only written after the compositor confirms locking.
+            except (OSError,ValueError,KeyError):
+                state.unlink(missing_ok=True)
         if shutil.which('hyprlock'):
             path=hyprlock_config();logpath=RUNTIME/'hyprlock.log'
             with logpath.open('w') as log:
@@ -162,9 +168,12 @@ def screen_off_ready():
             try:fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError:
                 if not (RUNTIME/'screen-resumed').exists():
-                    set_screens(False,json.loads((RUNTIME/'screens.json').read_text()))
-                    # Tells the watcher the screens are off: from now on only activity wakes them.
-                    (RUNTIME/'screens-off').touch()
+                    try:names=json.loads((RUNTIME/'screens.json').read_text())
+                    except (OSError,ValueError):names=[]
+                    if names:
+                        set_screens(False,names)
+                        # Tells the watcher the screens are off: from now on only activity wakes them.
+                        (RUNTIME/'screens-off').touch()
             else:raise RuntimeError('No wake watcher; refusing to turn screens off.')
 
 
@@ -239,15 +248,20 @@ def idle_restart():
         fcntl.flock(guard,fcntl.LOCK_EX)
         state=RUNTIME/'idle.json'
         if state.exists():
-            data=json.loads(state.read_text())
-            if process_token(data['pid'])==data['start']:
-                try:os.kill(data['pid'],signal.SIGTERM)
-                except ProcessLookupError:pass
-                for _ in range(30):
-                    if process_token(data['pid'])!=data['start']:break
-                    time.sleep(0.05)
+            try:
+                data=json.loads(state.read_text())
+                if process_token(data['pid'])==data['start']:
+                    try:os.kill(data['pid'],signal.SIGTERM)
+                    except ProcessLookupError:pass
+                    for _ in range(30):
+                        if process_token(data['pid'])!=data['start']:break
+                        time.sleep(0.05)
+            except (OSError,ValueError,KeyError):
+                pass
             state.unlink(missing_ok=True)
-        path=LOCAL/'settings.json';settings=json.loads(path.read_text()) if path.exists() else {}
+        path=LOCAL/'settings.json'
+        try:settings=json.loads(path.read_text()) if path.exists() else {}
+        except (OSError,ValueError):settings={}
         args=idle_command(settings)
         if not args:return
         if not shutil.which('swayidle') or not (shutil.which('hyprlock') or shutil.which('swaylock')):raise RuntimeError('Install swayidle and hyprlock before enabling automatic idle.')
@@ -267,7 +281,9 @@ def main():
     elif action=='screen-off':screens(False)
     elif action=='screen-on':screens(True)
     elif action=='suspend':
-        lock_screen();command(['loginctl','suspend'],timeout=30)
+        suspend_cmd=['loginctl','suspend'] if shutil.which('loginctl') else ['zzz'] if shutil.which('zzz') else None
+        if not suspend_cmd:raise RuntimeError('No suspend command found (install elogind/loginctl or zzz).')
+        lock_screen();command(suspend_cmd,timeout=30)
     elif action=='performance':performance()
     elif action=='performance-set':performance()  # Toggle the actual state, not a potentially stale widget value.
     elif action=='performance-status':print('true' if performance_enabled() else 'false')

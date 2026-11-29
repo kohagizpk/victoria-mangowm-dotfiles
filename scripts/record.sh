@@ -9,8 +9,16 @@ running() { [[ -f "$state" ]] && kill -0 "$(sed -n 1p "$state")" 2>/dev/null; }
 stop() {
     running || { rm -f "$state"; return 0; }
     pid="$(sed -n 1p "$state")"; file="$(sed -n 3p "$state")"
-    kill -INT "$pid"
+    kill -INT "$pid" 2>/dev/null || true
     for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$pid" 2>/dev/null; then
+        kill -TERM "$pid" 2>/dev/null || true
+        for _ in $(seq 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    fi
+    if kill -0 "$pid" 2>/dev/null; then
+        notify-send -a Recorder -u critical "Recorder still finalizing" "PID $pid is still running."
+        return 1
+    fi
     rm -f "$state"
     bar false
     notify-send -a Recorder "Recording saved" "${file/#$HOME/\~}"
@@ -26,9 +34,18 @@ start() {
         screen) output="$(mmsg get all-monitors | jq -r '.monitors[] | select(.active == true) | .name' | head -n1)"; [[ -n "$output" ]] && args+=(-o "$output") ;;
     esac
     # Desktop audio: the default sink's monitor.
-    [[ "${2:-}" == audio ]] && args+=(--audio="$(pactl get-default-sink).monitor")
-    setsid wf-recorder "${args[@]}" >/dev/null 2>&1 &
-    printf '%s\n%s\n%s\n' "$!" "$(date +%s)" "$file" > "$state"
+    if [[ "${2:-}" == audio ]]; then
+        sink="$(pactl get-default-sink 2>/dev/null || true)"
+        [[ -n "$sink" ]] && args+=(--audio="${sink}.monitor")
+    fi
+    wf-recorder "${args[@]}" >/dev/null 2>&1 &
+    pid=$!
+    sleep 0.2
+    if ! kill -0 "$pid" 2>/dev/null; then
+        notify-send -a Recorder -u critical "Could not start recording" "wf-recorder exited immediately."
+        exit 1
+    fi
+    printf '%s\n%s\n%s\n' "$pid" "$(date +%s)" "$file" > "$state"
     bar true
 }
 case "${1:-toggle}" in

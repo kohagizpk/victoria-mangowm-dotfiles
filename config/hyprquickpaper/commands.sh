@@ -95,7 +95,7 @@ if is_video "$WALLPAPER" "$VIDEO_EXT_PATTERN"; then
         mpvpaper -f -o "no-audio loop" "$MONITOR" "$WALLPAPER"
 
         sleep 1
-        if pgrep -f "mpvpaper.*$WALLPAPER" >/dev/null; then
+        if pgrep -u "$(id -u)" -x mpvpaper >/dev/null; then
             echo "✅ Video wallpaper started successfully on $MONITOR"
             OVERALL_SUCCESS=true
         else

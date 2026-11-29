@@ -82,7 +82,7 @@ PanelWindow {
                 thumbnailFileName = fileName.substring(0, lastDot) + ".jpg";
             }
         }
-        return "file://" + normalizedPath(configs.cache_path) + thumbnailFileName;
+        return "file://" + normalizedPath(configs.cache_path) + encodeURIComponent(thumbnailFileName);
     }
 
     function getVideoPreviewSource(fileName) {
@@ -100,9 +100,7 @@ PanelWindow {
         right: true
     }
 
-    aboveWindows: true
-    exclusionMode: "Ignore"
-    exclusiveZone: 1
+    exclusionMode: ExclusionMode.Ignore
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
@@ -136,7 +134,7 @@ PanelWindow {
         id: folderModel
         folder: "file://" + configs.wallpaper_path.replace("~", Quickshell.env("HOME"))
         showDirs: false
-        nameFilters: ["png", "jpg", "jpeg"].concat(main.videoExtensions)
+        nameFilters: ["png", "jpg", "jpeg", "webp"].concat(main.videoExtensions)
             .map(function(ext) { return "*." + ext })
         sortField: FolderListModel.Name
     }
@@ -445,10 +443,13 @@ PanelWindow {
                         id: retryTimer
                         interval: 1000
                         repeat: false
+                        property int retries: 0
                         onTriggered: {
-                            let s = img.source;
-                            img.source = "";
-                            img.source = s;
+                            if (retries >= 5) return
+                            retries++
+                            let s = img.source
+                            img.source = ""
+                            img.source = s
                         }
                     }
 
@@ -463,7 +464,7 @@ PanelWindow {
                             }
                         } else if (status === Image.Error) {
                             alt.text = "Caching";
-                            retryTimer.start();
+                            if (retryTimer.retries < 5) retryTimer.start();
                         }
                     }
                 }

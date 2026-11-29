@@ -16,7 +16,6 @@ button {
     background-size: 15%;
     background-color: mix(@background, @color5, 0.12);
     margin:5px;
-    animation: gradient_f 10s ease-in infinite;
     transition: all 0.3s cubic-bezier(.55, 0.0, .28, 1.682), box-shadow 0.2s ease-in-out, background-color 0.2s ease-in-out;
     border-radius: 20px;
     border: 2px solid alpha(@color5, 0.28);

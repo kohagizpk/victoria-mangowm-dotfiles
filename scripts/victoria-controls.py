@@ -412,10 +412,13 @@ def quickshell_open(page, wait=0):
         return False
     deadline = time.monotonic() + wait
     while True:
-        result = subprocess.run(['quickshell', 'ipc', '-p', str(backend.MANGO / 'quickshell'), 'call', 'bar', 'settings', page],
-                                capture_output=True, timeout=5)
-        if result.returncode == 0:
-            return True
+        try:
+            result = subprocess.run(['quickshell', 'ipc', '-p', str(backend.MANGO / 'quickshell'), 'call', 'bar', 'settings', page],
+                                    capture_output=True, timeout=5)
+            if result.returncode == 0:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            return False
         if time.monotonic() >= deadline:
             return False
         time.sleep(1)

@@ -77,7 +77,13 @@ ShellRoot {
     FileView { id:quickFile; printErrors:false; watchChanges:true; onFileChanged:reload(); path:root.home+"/.local/state/victoria/quick.json"; onLoaded:{ try { let q=JSON.parse(text()); for (const k of root.quickKeys) if (q[k] !== undefined) root[k]=q[k] } catch(e) {} } }
     // wlsunset with a 1-minute "day" keeps the low temperature on all the time.
     // Schedule: wlsunset fades to the warm temperature between sunset (nightStart) and sunrise (nightEnd).
-    Process { running: root.nightLight; command: root.nightMode === "schedule"
+    function scheduleNightRestart() { if (root.nightLight) nightRestart.restart() }
+    onNightTempChanged: scheduleNightRestart()
+    onNightModeChanged: scheduleNightRestart()
+    onNightStartChanged: scheduleNightRestart()
+    onNightEndChanged: scheduleNightRestart()
+    Timer { id: nightRestart; interval: 150; onTriggered: { if (root.nightLight) { nightProc.running = false; nightProc.running = true } } }
+    Process { id: nightProc; running: root.nightLight; command: root.nightMode === "schedule"
         ? ["wlsunset","-t",String(root.nightTemp),"-T","6500","-s",root.nightStart,"-S",root.nightEnd,"-d","1800"]
         : ["wlsunset","-t",String(root.nightTemp),"-T",String(root.nightTemp+1),"-S","00:00","-s","00:01"] }
     // Profile shown in the Control Center and Settings (scripts/victoria_settings.py profile()).
@@ -125,6 +131,19 @@ ShellRoot {
     // Launcher (Super + D) and clipboard history (Super + V).
     property bool launcherOpen: false
     property bool clipboardOpen: false
+    property var launcherUsage: ({})
+    function recordLaunch(id) {
+        const u = Object.assign({}, launcherUsage)
+        u[id] = (u[id] || 0) + 1
+        launcherUsage = u
+        launcherUsageFile.setText(JSON.stringify(u))
+    }
+    FileView {
+        id: launcherUsageFile
+        path: root.home + "/.local/state/victoria/launcher.json"
+        printErrors: false
+        onLoaded: { try { root.launcherUsage = JSON.parse(text()) } catch (e) {} }
+    }
     LazyLoader { active: root.launcherOpen; Launcher { app: root } }
     LazyLoader { active: root.clipboardOpen; Clipboard { app: root } }
 
@@ -160,11 +179,12 @@ ShellRoot {
     function setDnd(on) { setQuick("dnd", on) }
     Notifications { id: notificationCenter; app: root; Component.onCompleted: root.notifications = notificationCenter }
     FileView { path: root.home+"/.config/mango/waybar/colors.css"; watchChanges: true; onFileChanged: reload(); onLoaded: { let c={}; let pattern=/@define-color\s+(\w+)\s+(#[0-9a-fA-F]{6})/g; let m; while((m=pattern.exec(text()))!==null)c[m[1]]=m[2]; if(c.background)root.palette=c } }
-    Process { running: true; command: ["python3",Qt.resolvedUrl("backend.py").toString().replace("file://","")]; stdout: SplitParser { onRead: line => { try {root.data=JSON.parse(line)}catch(e){console.warn(e)} } } }
+    Process { id: backendProc; running: true; command: ["python3",Qt.resolvedUrl("backend.py").toString().replace("file://","")]; stdout: SplitParser { onRead: line => { try {root.data=JSON.parse(line)}catch(e){console.warn(e)} } } onExited: backendRetry.start() }
+    Timer { id: backendRetry; interval: 3000; onTriggered: backendProc.running = true }
     Process { id: tagWatch; running: true; command:["mmsg","watch","all-tags"]; stdout: SplitParser { onRead: line => {try{root.tags=JSON.parse(line).all_tags||[]}catch(e){}} } onExited: tagRetry.start() }
     Timer { id:tagRetry; interval:2000; onTriggered:tagWatch.running=true }
     Process { running: root.visualizer; command:["cava","-p",Qt.resolvedUrl("cava.conf").toString().replace("file://","")]; stdout:SplitParser {onRead:line=>root.cava=line.split(";").filter(n=>n!=="").map(n=>"▁▂▃▄▅▆▇█"[+n]||"").join("")} }
-    SystemClock { id: clock; precision: root.prefs.clock_seconds === false ? SystemClock.Minutes : SystemClock.Seconds }
+    SystemClock { id: clock; precision: root.prefs.clock_seconds === false && !root.recording ? SystemClock.Minutes : SystemClock.Seconds }
     IpcHandler { target:"bar"; function status():string {return JSON.stringify({palette:root.palette,focus:root.focused,popup:root.popup,screen:root.popupScreen?root.popupScreen.name:"none",players:Mpris.players.values.map(p=>({name:p.identity,title:p.trackTitle,meta:p.metadata}))})} function close():void {root.popup=""} function toggle(name:string):void {root.toggle(name,root.popupScreen)} function settings(page:string):void {root.popup="";root.openSettings(page)} function controlCenter():void {root.toggle("control",root.popupScreen)}
         // Scriptable quick settings (also handy for keybinds): quickshell ipc -p ~/.config/mango/quickshell call bar <fn> …
         function volume(mic:bool,delta:int):void {root.volume(mic,delta)}
@@ -183,7 +203,7 @@ ShellRoot {
         function unlock():void {root.locked=false}
         function lockStatus():string {return !root.locked?"unlocked":root.lockSecure?"locked":"pending"}
         // e.g. call bar set weatherCity "\"Lisbon\"" — value is JSON.
-        function set(key:string,value:string):void {if(root.quickKeys.indexOf(key)>=0)root.setQuick(key,JSON.parse(value))}
+        function set(key:string,value:string):void {if(root.quickKeys.indexOf(key)>=0){try{root.setQuick(key,JSON.parse(value))}catch(e){console.warn(e)}}}
         function get(key:string):string {return JSON.stringify(root[key])}
         function recording(on:bool):void {root.recording=on; root.recordingSince=Date.now()}
         function quick():string {return JSON.stringify({sink:root.sink?root.sink.name:null,volume:root.audioLabel(false),muted:root.audioMuted(false),source:root.source?root.source.name:null,micVolume:root.audioLabel(true),micMuted:root.audioMuted(true),nightLight:root.nightLight,nightTemp:root.nightTemp,caffeine:root.caffeine,dnd:root.dnd,dndAvailable:root.dndAvailable,performance:root.performance,focus:root.focused,profile:root.profile.name,settingsPage:root.settingsPage,kb:root.kbLabel,kbLayouts:root.kbLayouts.length,recording:root.recording,wallRotate:root.wallRotate,weather:root.weather})} }
@@ -243,11 +263,11 @@ ShellRoot {
                     BarChip { visible:root.media && root.player!==null; text:(root.player&&root.player.isPlaying?"󰐊 ":"󰏤 ")+(root.player?(root.player.trackArtist+" · "+root.player.trackTitle).substring(0,bar.width<1700?23:36):""); tip:root.player?root.player.trackTitle:""; onClicked:button=>{if(button===Qt.RightButton)openPopup("media");else if(root.player){if(button===Qt.MiddleButton && root.player.canGoPrevious)root.player.previous();else if(root.player.canTogglePlaying)root.player.togglePlaying()}} }
                     BarChip { visible:root.visualizer; text:root.cava; ink:root.accent }
                     BarChip { text:Qt.formatDateTime(clock.date,bar.altClock?"dd/MM/yyyy":(root.prefs.clock_24h===false?"hh:mm":"HH:mm")+(root.prefs.clock_seconds===false?"":":ss")+(root.prefs.clock_24h===false?" AP":"")); selected:true; onClicked:button=>button===Qt.RightButton?openPopup("calendar"):bar.altClock=!bar.altClock }
-                    BarChip { visible:root.recording; ink:"#ff6b6b"; text:"● "+(function(){ const s=Math.floor((root.now-root.recordingSince)/1000); return Math.floor(s/60)+":"+String(s%60).padStart(2,"0") })(); tip:"Recording · click to stop"; onClicked:root.command(["bash",root.home+"/.config/mango/scripts/record.sh","stop"]) }
+                    BarChip { visible:root.recording; ink:"#ff6b6b"; text:"● "+(function(){ const s=Math.max(0,Math.floor((root.now-root.recordingSince)/1000)); return Math.floor(s/60)+":"+String(s%60).padStart(2,"0") })(); tip:"Recording · click to stop"; onClicked:root.command(["bash",root.home+"/.config/mango/scripts/record.sh","stop"]) }
                     BarChip { visible:root.weatherOn && root.weather!==null; text:root.weather?root.weather.icon+" "+root.weather.temp+"°":""; tip:root.weather?root.weather.area+" · "+root.weather.desc+" · feels "+root.weather.feels+"°":""; onClicked:openPopup("calendar") }
                     BarChip { visible:root.dnd || (root.notifications !== null && root.notifications.history.length>0); text:(root.dnd?"󰂛":"󰂚")+(root.notifications !== null && root.notifications.history.length?" "+root.notifications.history.length:""); tip:(root.dnd?"Do not disturb is on":"Notifications")+" · right-click toggles DND"; onClicked:button=>button===Qt.RightButton?root.setDnd(!root.dnd):openPopup("control") }
                     BarChip { text:"";tip:"Control center";onClicked:openPopup("control") }
-                    BarChip { text:"⏻";ink:root.accent;onClicked:button=>root.command(button===Qt.RightButton?["loginctl","poweroff"]:button===Qt.MiddleButton?["loginctl","reboot"]:["wlogout"]) }
+                    BarChip { text:"⏻";ink:root.accent;onClicked:button=>root.command(button===Qt.RightButton?["loginctl","poweroff"]:button===Qt.MiddleButton?["loginctl","reboot"]:["wlogout","-l",root.home+"/.config/mango/config/wlogout/layout","-C",root.home+"/.config/mango/config/wlogout/style.css"]) }
                 }
             }
         }

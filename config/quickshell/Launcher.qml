@@ -21,7 +21,7 @@ PanelWindow {
 
     property string query: ""
     property int current: 0
-    property var usage: ({})
+    readonly property var usage: app.launcherUsage
 
     function close() { app.launcherOpen = false }
     function score(entry, q) {
@@ -54,8 +54,7 @@ PanelWindow {
     }
     function launch(entry) {
         if (!entry) return
-        const u = Object.assign({}, usage); u[entry.id] = (u[entry.id] || 0) + 1
-        usageFile.setText(JSON.stringify(u))
+        app.recordLaunch(entry.id)
         entry.execute()
         close()
     }
@@ -64,13 +63,6 @@ PanelWindow {
         launch(results[current - (calc ? 1 : 0)])
     }
     onQueryChanged: current = 0
-
-    FileView {
-        id: usageFile
-        path: win.app.home + "/.local/state/victoria/launcher.json"
-        printErrors: false
-        onLoaded: { try { win.usage = JSON.parse(text()) } catch (e) {} }
-    }
 
     Rectangle {
         anchors.fill: parent

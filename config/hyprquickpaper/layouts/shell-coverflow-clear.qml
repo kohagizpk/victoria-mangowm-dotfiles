@@ -96,7 +96,7 @@ PanelWindow {
                 thumbnailFileName = fileName.substring(0, lastDot) + ".jpg";
             }
         }
-        return "file://" + normalizedPath(configs.cache_path) + thumbnailFileName;
+        return "file://" + normalizedPath(configs.cache_path) + encodeURIComponent(thumbnailFileName);
     }
 
     // Native-resolution still for the full-screen background. Only used
@@ -117,9 +117,7 @@ PanelWindow {
         right: true
     }
 
-    aboveWindows: true
-    exclusionMode: "Ignore"
-    exclusiveZone: 1
+    exclusionMode: ExclusionMode.Ignore
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
@@ -156,7 +154,7 @@ PanelWindow {
         // Build the filter list once: images + configured video extensions.
         // When a search query is active, prefix each pattern with it.
         nameFilters: {
-            const base = ["png", "jpg", "jpeg"].concat(main.videoExtensions)
+            const base = ["png", "jpg", "jpeg", "webp"].concat(main.videoExtensions)
             if (main.searchQuery.length > 0) {
                 return base.map(function(ext) { return "*" + main.searchQuery + "*." + ext })
             }
@@ -442,10 +440,13 @@ PanelWindow {
                         id: retryTimer
                         interval: 1000
                         repeat: false
+                        property int retries: 0
                         onTriggered: {
-                            let s = img.source;
-                            img.source = "";
-                            img.source = s;
+                            if (retries >= 5) return
+                            retries++
+                            let s = img.source
+                            img.source = ""
+                            img.source = s
                         }
                     }
 
@@ -454,7 +455,7 @@ PanelWindow {
                             alt.text = "";
                         } else if (status === Image.Error) {
                             alt.text = "Caching";
-                            retryTimer.start();
+                            if (retryTimer.retries < 5) retryTimer.start();
                         }
                     }
                 }

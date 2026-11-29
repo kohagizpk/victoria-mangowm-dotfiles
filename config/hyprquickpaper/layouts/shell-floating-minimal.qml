@@ -29,9 +29,7 @@ PanelWindow {
         : defaultVideoExtensions
 
     anchors { top: true; bottom: true; left: true; right: true }
-    aboveWindows: true
-    exclusionMode: "Ignore"
-    exclusiveZone: 1
+    exclusionMode: ExclusionMode.Ignore
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
@@ -66,7 +64,7 @@ PanelWindow {
         folder: "file://" + configs.wallpaper_path.replace("~", Quickshell.env("HOME"))
         showDirs: false
         nameFilters: {
-            const base = ["png", "jpg", "jpeg"].concat(main.videoExtensions)
+            const base = ["png", "jpg", "jpeg", "webp"].concat(main.videoExtensions)
             if (main.searchQuery.length > 0) {
                 return base.map(function(ext) { return "*" + main.searchQuery + "*." + ext })
             }
@@ -105,7 +103,7 @@ PanelWindow {
                 thumbnailFileName = fileName.substring(0, lastDot) + ".jpg";
             }
         }
-        return "file://" + normalizedPath(configs.cache_path) + thumbnailFileName;
+        return "file://" + normalizedPath(configs.cache_path) + encodeURIComponent(thumbnailFileName);
     }
 
     // Native-resolution still for the full-screen background. Only used
@@ -379,7 +377,10 @@ PanelWindow {
                                             id: retryTimer
                                             interval: 1000
                                             repeat: false
+                                            property int retries: 0
                                             onTriggered: {
+                                                if (retries >= 5) return
+                                                retries++
                                                 let s = cardImg.source
                                                 cardImg.source = ""
                                                 cardImg.source = s
@@ -388,10 +389,11 @@ PanelWindow {
 
                                         onStatusChanged: {
                                             if (status === Image.Ready) {
+                                                retryTimer.retries = 0
                                                 cardDelegate.imgReady = true
                                             } else if (status === Image.Error) {
                                                 cardDelegate.imgReady = false
-                                                retryTimer.start()
+                                                if (retryTimer.retries < 5) retryTimer.start()
                                             } else {
                                                 cardDelegate.imgReady = false
                                             }
@@ -532,6 +534,8 @@ PanelWindow {
             }
 
             Keys.onPressed: function (event) {
+                if (event.key === Qt.Key_Escape) { Qt.quit(); event.accepted = true; return }
+                if (folderModel.count === 0) return
                 if (event.key === Qt.Key_L || event.key === Qt.Key_Right) {
                     main.selectedIndex = (main.selectedIndex + 1) % folderModel.count
                 } else if (event.key === Qt.Key_H || event.key === Qt.Key_Left) {

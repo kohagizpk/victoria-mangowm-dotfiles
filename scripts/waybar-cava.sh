@@ -32,7 +32,13 @@ printf '%d' $$ >"$pidfile"
 
 # Unique temp config + cleanup on exit
 config_file="$(mktemp "$RUNTIME_DIR/waybar-cava.XXXXXX.conf")"
-cleanup() { rm -f "$config_file" "$pidfile"; }
+cleanup() {
+  rm -f "$config_file"
+  if [[ -f "$pidfile" ]] && [[ "$(cat "$pidfile" 2>/dev/null || true)" == "$$" ]]; then
+    rm -f "$pidfile"
+  fi
+  pkill -P $$ 2>/dev/null || true
+}
 trap cleanup EXIT INT TERM
 
 cat >"$config_file" <<EOF
@@ -52,4 +58,4 @@ ascii_max_range = 7
 EOF
 
 # Stream cava output and translate digits 0..7 to bar glyphs
-exec cava -p "$config_file" | sed -u "$dict"
+cava -p "$config_file" | sed -u "$dict"

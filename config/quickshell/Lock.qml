@@ -16,6 +16,7 @@ Scope {
     property string status: ""
     property bool failed: false
     property bool checking: pam.active
+    signal clearPassword()
 
     function submit() {
         if (pam.active || password.length === 0) return
@@ -33,14 +34,16 @@ Scope {
             if (result === PamResult.Success) {
                 lockScope.status = ""
                 lockScope.password = ""
+                lockScope.clearPassword()
                 lockScope.app.locked = false
             } else {
                 lockScope.failed = true
                 lockScope.password = ""
+                lockScope.clearPassword()
                 lockScope.status = result === PamResult.MaxTries ? "Too many attempts — wait a moment" : "Wrong password — try again"
             }
         }
-        onError: error => { lockScope.failed = true; lockScope.password = ""; lockScope.status = "Could not check the password (" + PamError.toString(error) + ")" }
+        onError: error => { lockScope.failed = true; lockScope.password = ""; lockScope.clearPassword(); lockScope.status = "Could not check the password (" + PamError.toString(error) + ")" }
     }
 
     WlSessionLock {
@@ -112,7 +115,6 @@ Scope {
                     passwordCharacter: "●"
                     horizontalAlignment: TextInput.AlignHCenter
                     placeholderText: pam.active ? "Checking…" : "Password"
-                    text: lockScope.password
                     color: lockScope.app.fg
                     placeholderTextColor: Qt.alpha(lockScope.app.fg, 0.45)
                     font.family: "JetBrainsMono Nerd Font"; font.pixelSize: 15
@@ -128,6 +130,7 @@ Scope {
                     Component.onCompleted: forceActiveFocus()
                     // Keep typing focus on the field of the focused monitor.
                     Connections { target: surface; function onVisibleChanged() { if (surface.visible) field.forceActiveFocus() } }
+                    Connections { target: lockScope; function onClearPassword() { field.text = "" } }
                 }
                 Text {
                     Layout.alignment: Qt.AlignHCenter

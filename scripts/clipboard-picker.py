@@ -46,7 +46,10 @@ def main():
         try:fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:return
         try:
-            from clipboard_history import choose
+            try:
+                from clipboard_history import choose
+            except (ImportError,ValueError):
+                choose=None
             pick(choose)
         except (OSError,RuntimeError,subprocess.SubprocessError) as exc:
             # Do not expose history data or subprocess output in notifications.

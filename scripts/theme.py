@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 sys.dont_write_bytecode = True
@@ -45,10 +46,12 @@ def wallust_render_config(config):
 
 def atomic_write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
     fd, name = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
     try:
         with os.fdopen(fd, 'w') as stream:
             stream.write(text)
+        os.chmod(name, mode)
         os.replace(name, path)
     finally:
         if os.path.exists(name):

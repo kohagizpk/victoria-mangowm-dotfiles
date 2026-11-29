@@ -38,9 +38,7 @@ PanelWindow {
         : defaultVideoExtensions
 
     anchors { top: true; bottom: true; left: true; right: true }
-    aboveWindows: true
-    exclusionMode: "Ignore"
-    exclusiveZone: 1
+    exclusionMode: ExclusionMode.Ignore
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
@@ -95,7 +93,7 @@ PanelWindow {
         folder: "file://" + configs.wallpaper_path.replace("~", Quickshell.env("HOME"))
         showDirs: false
         nameFilters: {
-            const base = ["png", "jpg", "jpeg"].concat(main.videoExtensions)
+            const base = ["png", "jpg", "jpeg", "webp"].concat(main.videoExtensions)
             if (main.searchQuery.length > 0) {
                 return base.map(function(ext) { return "*" + main.searchQuery + "*." + ext })
             }
@@ -132,7 +130,7 @@ PanelWindow {
                 thumbnailFileName = fileName.substring(0, lastDot) + ".jpg";
             }
         }
-        return "file://" + normalizedPath(configs.cache_path) + thumbnailFileName;
+        return "file://" + normalizedPath(configs.cache_path) + encodeURIComponent(thumbnailFileName);
     }
 
     function getVideoPreviewSource(fileName) {

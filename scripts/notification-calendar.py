@@ -6,6 +6,8 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,21 +23,32 @@ def render(year, month, today):
     return '\n'.join(rows)
 
 def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
     fd, name = tempfile.mkstemp(dir=path.parent)
-    with os.fdopen(fd, 'w') as stream:
-        stream.write(text)
-    os.replace(name, path)
+    try:
+        with os.fdopen(fd, 'w') as stream:
+            stream.write(text)
+        os.chmod(name, mode)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 def main(action='open'):
     if action not in ('open', 'next', 'previous', 'today', 'refresh', 'prepare'):
         raise SystemExit('Unknown calendar action')
+    if not CONFIG.exists():
+        raise SystemExit(f'Missing swaync config: {CONFIG}')
     today = datetime.date.today()
     STATE.parent.mkdir(parents=True, exist_ok=True)
     with STATE.with_suffix('.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         year, month = today.year, today.month
         if action in ('next', 'previous', 'refresh') and STATE.exists():
-            year, month = json.loads(STATE.read_text())
+            try:
+                year, month = json.loads(STATE.read_text())
+            except (OSError, ValueError):
+                pass
         offset = 1 if action == 'next' else -1 if action == 'previous' else 0
         year, month0 = divmod(year * 12 + month - 1 + offset, 12)
         month = month0 + 1
@@ -47,6 +60,8 @@ def main(action='open'):
         write(STATE, json.dumps([year, month]))
     if action == 'prepare':
         return
+    if not shutil.which('swaync-client'):
+        raise SystemExit('swaync-client not found')
     subprocess.run(['swaync-client', '-sw', '-R'], check=True, timeout=5)
     if action != 'refresh':
         subprocess.run(['swaync-client', '-sw', '-t' if action == 'open' else '-op'], check=True, timeout=5)

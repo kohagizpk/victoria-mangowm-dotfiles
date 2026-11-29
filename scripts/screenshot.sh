@@ -16,7 +16,9 @@ case "$mode" in
 esac
 if [[ "$mode" == screen ]]; then
     output="$(mmsg get all-monitors | jq -r '.monitors[] | select(.active == true) | .name' | head -n1)"
-    grim ${output:+-o "$output"} "$file" || exit 1
+    grim_args=()
+    [[ -n "$output" ]] && grim_args+=(-o "$output")
+    grim "${grim_args[@]}" "$file" || exit 1
 else
     grim -g "$geometry" "$file" || exit 1
 fi
@@ -24,4 +26,3 @@ wl-copy --type image/png < "$file"
 if [[ "$edit" == --edit ]] && command -v swappy >/dev/null; then
     exec swappy -f "$file" -o "$file"
 fi
-notify-send -a Screenshot -i "$file" "Screenshot saved" "Copied to the clipboard · ${file/#$HOME/\~}"

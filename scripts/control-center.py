@@ -115,22 +115,6 @@ def power():
     if chosen:run(['powerprofilesctl','set',chosen])
 
 
-def vpn():
-    active=set(run(['nmcli','-t','-f','UUID','connection','show','--active']).splitlines())
-    entries=[]
-    for line in run(['nmcli','-t','-f','UUID,TYPE,NAME','connection','show']).splitlines():
-        fields=nm_fields(line)
-        if len(fields)==3 and fields[1] in ('vpn','wireguard'):
-            uuid,_,name=fields
-            entries.append((('Disconnect ' if uuid in active else 'Connect ')+name,(uuid,uuid in active)))
-    if not entries:raise RuntimeError('No saved VPN profiles. Import a VPN or WireGuard connection in NetworkManager first.')
-    selected=choose('VPN',entries)
-    if selected:
-        uuid,is_active=selected
-        if is_active:run(['nmcli','connection','down','uuid',uuid])
-        else:terminal(['nmcli','--ask','connection','up','uuid',uuid])
-
-
 def main():
     items=[('Wi-Fi',wifi),('Bluetooth',bluetooth),('Audio output',lambda:audio('output')),
            ('Microphone input',lambda:audio('input')),('Hardware power profile',power)]
@@ -140,14 +124,18 @@ def main():
         selected=choose('Control center',items)
         if selected is None:return
         try:selected()
-        except (RuntimeError,OSError,subprocess.TimeoutExpired,json.JSONDecodeError) as exc:
+        except (RuntimeError,OSError,subprocess.SubprocessError,json.JSONDecodeError) as exc:
             choose('Could not complete',[(str(exc),None)])
 
 
 if __name__=='__main__':
     # Prefer the Quickshell control center; this Rofi menu stays as the Waybar fallback.
-    if '--gtk' not in sys.argv and shutil.which('quickshell') and subprocess.run(
-            ['quickshell','ipc','-p',str(HOME/'.config/mango/quickshell'),'call','bar','controlCenter'],
-            capture_output=True,timeout=5).returncode==0:
-        sys.exit(0)
+    if '--gtk' not in sys.argv and shutil.which('quickshell'):
+        try:
+            if subprocess.run(
+                    ['quickshell','ipc','-p',str(HOME/'.config/mango/quickshell'),'call','bar','controlCenter'],
+                    capture_output=True,timeout=5).returncode==0:
+                sys.exit(0)
+        except (OSError,subprocess.TimeoutExpired):
+            pass
     main()

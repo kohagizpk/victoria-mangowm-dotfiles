@@ -8,24 +8,28 @@ if [[ "$1" == waybar ]]; then
 else
     quickshell --version >/dev/null
 fi
+uid="$(id -u)"
 mkdir -p "$root/local" "$HOME/.cache"
 printf '%s\n' "$1" > "$root/local/bar-backend"
 quickshell -p "$root/quickshell" kill 2>/dev/null || true
-pkill -u "$(id -u)" -x waybar || true
-# Let the Waybar supervisor release its lock before starting another bar.
-for _ in {1..20}; do
-    pgrep -u "$(id -u)" -x waybar >/dev/null || break
+pkill -u "$uid" -x waybar || true
+# Let previous bars release their locks before starting another bar.
+for _ in {1..25}; do
+    pgrep -u "$uid" -x waybar >/dev/null || pgrep -u "$uid" -f "quickshell.*$root/quickshell" >/dev/null || break
     sleep 0.1
 done
 if [[ "$1" == quickshell ]]; then
-    pkill -x swaync 2>/dev/null || true
-    pkill -x dunst 2>/dev/null || true
-    pkill -x mako 2>/dev/null || true
-    pkill -x swayosd-server 2>/dev/null || true
+    for proc in swaync dunst mako swayosd-server; do
+        pkill -u "$uid" -x "$proc" 2>/dev/null || true
+    done
+    for _ in {1..20}; do
+        pgrep -u "$uid" -x 'swaync|dunst|mako|swayosd-server' >/dev/null || break
+        sleep 0.1
+    done
     QT_QUICK_CONTROLS_STYLE=Basic QT_QUICK_BACKEND=software quickshell --no-duplicate -p "$root/quickshell" -d --no-color
 else
-    pgrep -x swaync >/dev/null || (GSK_RENDERER=cairo setsid -f swaync >/dev/null 2>&1)
-    pgrep -x swayosd-server >/dev/null || (setsid -f swayosd-server >/dev/null 2>&1)
+    pgrep -u "$uid" -x swaync >/dev/null || (GSK_RENDERER=cairo setsid -f swaync >/dev/null 2>&1)
+    pgrep -u "$uid" -x swayosd-server >/dev/null || (setsid -f swayosd-server >/dev/null 2>&1)
     python3 - <<'PYLAUNCH'
 from pathlib import Path
 import subprocess

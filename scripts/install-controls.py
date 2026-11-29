@@ -35,8 +35,14 @@ def install():
             (r'^bind=SUPER,c,spawn,python3 ~/\.config/mango/scripts/control-center\.py\s*$', f'bind=SUPER,c,spawn,{opener} control'),
         ]:
             text = re.sub(old, new, text, flags=re.M)
-        for modifiers, key, command in [('SUPER', 'slash', f'{opener} shortcuts'), ('SUPER', 'comma', f'{opener} settings'),
-                                        ('SUPER+SHIFT', 'f', 'python3 ~/.config/mango/scripts/victoria-controls.py --focus')]:
+        for modifiers, key, command in [
+            ('SUPER', 'slash', f'{opener} shortcuts'),
+            ('SUPER', 'comma', f'{opener} settings'),
+            ('SUPER+SHIFT', 'f', 'python3 ~/.config/mango/scripts/victoria-controls.py --focus'),
+            ('SUPER', 'c', f'{opener} control'),
+            ('SUPER', 'l', 'python3 ~/.config/mango/scripts/session-controls.py lock'),
+            ('SUPER+SHIFT', 'p', 'python3 ~/.config/mango/scripts/session-controls.py performance'),
+        ]:
             if not re.search(r'^bind\s*=\s*' + re.escape(modifiers) + r'\s*,\s*' + key + r'\s*,', text, re.M):
                 text += f'\nbind={modifiers},{key},spawn,{command}\n'
         atomic(p, text)
@@ -45,38 +51,31 @@ def install():
         text = p.read_text()
         if 'app_id:^io[.]victoria[.]Settings$' not in text:
             text += '\n# Keep desktop settings floating, with room for its controls.\nwindow_rule=is_floating:1,width:0.65,height:0.80,app_id:^io[.]victoria[.]Settings$\n'
-            atomic(p, text)
-    p = MANGO / 'rule.conf'
-    text = p.read_text()
-    if 'app_id:^io[.]victoria[.]Mixer' not in text:
-        atomic(p,text+'\nwindow_rule=is_floating:1,app_id:^io[.]victoria[.]Mixer.*$\n')
-    p = MANGO / 'rule.conf'
-    text = p.read_text()
-    for rule in ['layer_rule=animation_type_open:slide,animation_type_close:fade,layer_name:victoria-mixer','window_rule=is_floating:1,app_id:^io[.]victoria[.]Wifi$']:
-        if rule not in text:text+='\n'+rule+'\n'
-    atomic(p,text)
-    p = MANGO / 'bind.conf'
-    text = p.read_text()
-    for modifiers, key, command in [('SUPER','c','~/.config/mango/scripts/victoria-open.sh control'),
-                                    ('SUPER','l','python3 ~/.config/mango/scripts/session-controls.py lock'),
-                                    ('SUPER+SHIFT','p','python3 ~/.config/mango/scripts/session-controls.py performance')]:
-        if not re.search(r'^bind\s*=\s*' + re.escape(modifiers) + r'\s*,\s*' + key + r'\s*,', text, re.M):
-            text += f'\nbind={modifiers},{key},spawn,{command}\n'
-    atomic(p,text)
+        if 'app_id:^io[.]victoria[.]Mixer' not in text:
+            text += '\nwindow_rule=is_floating:1,app_id:^io[.]victoria[.]Mixer.*$\n'
+        for rule in [
+            'layer_rule=animation_type_open:slide,animation_type_close:fade,layer_name:victoria-mixer',
+            'window_rule=is_floating:1,app_id:^io[.]victoria[.]Wifi$',
+            'window_rule=is_floating:1,no_animation:1,app_id:^io[.]victoria[.]Clipboard$',
+        ]:
+            if rule not in text:
+                text += '\n' + rule + '\n'
+        atomic(p, text)
     import importlib.util
     spec=importlib.util.spec_from_file_location('session_controls', MANGO/'scripts/session-controls.py')
     session=importlib.util.module_from_spec(spec);spec.loader.exec_module(session)
     session.ensure_overlay()
-    p = MANGO / 'rule.conf'
-    rule='window_rule=is_floating:1,no_animation:1,app_id:^io[.]victoria[.]Clipboard$'
-    if p.exists() and rule not in p.read_text():atomic(p,p.read_text()+'\n'+rule+'\n')
     p = MANGO / 'autostart.sh'
-    if p.exists():atomic(p,p.read_text().replace('wl-paste --watch cliphist store >/dev/null 2>&1 &','wl-paste --type text --watch cliphist store >/dev/null 2>&1 &\nwl-paste --type image --watch cliphist store >/dev/null 2>&1 &'))
-    if p.exists() and '--first-run' not in p.read_text():
-        atomic(p, p.read_text() + '\n# Show guided setup until the user completes it.\npython3 "$HOME/.config/mango/scripts/victoria-controls.py" --first-run &\n')
-
-    if p.exists() and 'idle-restart' not in p.read_text():
-        atomic(p, p.read_text() + '\npython3 "$HOME/.config/mango/scripts/session-controls.py" idle-restart &\n')
+    if p.exists():
+        text = p.read_text().replace(
+            'wl-paste --watch cliphist store >/dev/null 2>&1 &',
+            'wl-paste --type text --watch cliphist store >/dev/null 2>&1 &\nwl-paste --type image --watch cliphist store >/dev/null 2>&1 &',
+        )
+        if '--first-run' not in text:
+            text += '\n# Show guided setup until the user completes it.\npython3 "$HOME/.config/mango/scripts/victoria-controls.py" --first-run &\n'
+        if 'idle-restart' not in text:
+            text += '\npython3 "$HOME/.config/mango/scripts/session-controls.py" idle-restart &\n'
+        atomic(p, text)
 
     # Own the notification D-Bus activation so mako/dunst/swaync can't grab the name
     # before the Quickshell bar registers (see scripts/notification-daemon.sh).

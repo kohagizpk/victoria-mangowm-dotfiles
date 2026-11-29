@@ -7,10 +7,14 @@ import os
 
 def resize_cursor(data,size):
     from PIL import Image
+    if len(data) < 16:
+        raise ValueError('Not an Xcursor file')
     magic,header,version,n=struct.unpack_from('<4I',data)
     if magic!=0x72756358:raise ValueError('Not an Xcursor file')
     entries=[struct.unpack_from('<3I',data,header+i*12) for i in range(n)]
     images=[e for e in entries if e[0]==0xfffd0002]
+    if not images:
+        raise ValueError('No cursor images found')
     nominal=min({e[1] for e in images},key=lambda v:abs(v-size))
     chunks=[]
     for kind,sub,offset in images:
@@ -36,14 +40,28 @@ def prepare(home,mango,size):
         theme=(source/'victoria-original-theme').read_text().strip()
         source=next((r/theme for r in roots if (r/theme/'cursors').is_dir()),None)
     if source is None:return theme
+    try:
+        from PIL import Image  # noqa: F401
+    except ImportError:
+        return theme
     name='VictoriaScaled-'+re.sub(r'[^A-Za-z0-9_-]','_',theme)+'-'+str(size)
     target=roots[0]/name
     if not (target/'complete').exists():
         (target/'cursors').mkdir(parents=True,exist_ok=True)
         for path in (source/'cursors').iterdir():
+            dest=target/'cursors'/path.name
+            if path.is_symlink():
+                tmp_link=target/'cursors'/('.'+path.name+'.tmp')
+                tmp_link.unlink(missing_ok=True)
+                tmp_link.symlink_to(os.readlink(path))
+                os.replace(tmp_link,dest)
+                continue
             if not path.is_file():continue
-            data=resize_cursor(path.read_bytes(),size)
-            temporary=target/'cursors'/('.'+path.name+'.tmp');temporary.write_bytes(data);os.replace(temporary,target/'cursors'/path.name)
+            try:
+                data=resize_cursor(path.read_bytes(),size)
+            except (ValueError,struct.error,OSError):
+                continue
+            temporary=target/'cursors'/('.'+path.name+'.tmp');temporary.write_bytes(data);os.replace(temporary,dest)
         (target/'index.theme').write_text(f'[Icon Theme]\nName={name}\nInherits={theme}\n')
         (target/'victoria-original-theme').write_text(theme)
         (target/'complete').touch()
