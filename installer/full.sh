@@ -151,39 +151,13 @@ run() {
     "$@"
 }
 
-# Same idea for anything that writes/edits a file. Use write_to/sudo_write_to
-# in place of `cat >`/`sudo tee` in front of a heredoc — in --dry-run it just
-# announces the write and discards the content instead of touching the file.
-write_to() {
-    if [[ "$DRY_RUN" -eq 1 ]]; then
-        printf "  ${c_dim}would write:${c_reset} %s\n" "$1"
-        cat >/dev/null
-    else
-        cat > "$1"
-    fi
-}
+# Same idea for appending a heredoc to a file.
 write_to_append() {
     if [[ "$DRY_RUN" -eq 1 ]]; then
         printf "  ${c_dim}would append to:${c_reset} %s\n" "$1"
         cat >/dev/null
     else
         cat >> "$1"
-    fi
-}
-sudo_write_to() {
-    if [[ "$DRY_RUN" -eq 1 ]]; then
-        printf "  ${c_dim}would write (as root):${c_reset} %s\n" "$1"
-        cat >/dev/null
-    else
-        sudo tee "$1" >/dev/null
-    fi
-}
-sudo_write_to_append() {
-    if [[ "$DRY_RUN" -eq 1 ]]; then
-        printf "  ${c_dim}would append to (as root):${c_reset} %s\n" "$1"
-        cat >/dev/null
-    else
-        sudo tee -a "$1" >/dev/null
     fi
 }
 # sed -i, wrapped the same way — announces the edit instead of making it.
@@ -199,17 +173,18 @@ ADAPTATIONS=()
 log_adapt() { ADAPTATIONS+=("$1"); }
 
 on_error() {
-    local line="$1"
-    printf "\n${c_red}✗ Something went wrong at line %s.${c_reset}\n" "$line"
+    local file="${1#"$VICTORIA_PROJECT_ROOT/"}" line="$2" command="$3"
+    printf "\n${c_red}✗ Something went wrong in %s, line %s:${c_reset} %s\n" "$file" "$line" "$command"
     printf "  ${c_sub}Scroll up to see the actual error message right above this.${c_reset}\n"
     printf "  ${c_sub}Review the error and configuration backups before running ./install.sh again;${c_reset}\n"
     printf "  ${c_sub}already-installed packages and already-applied fixes are skipped automatically.${c_reset}\n"
 }
-trap 'on_error $LINENO' ERR
+# Steps live in sourced files, so report the file as well as the line.
+trap 'on_error "${BASH_SOURCE[0]}" "$LINENO" "$BASH_COMMAND"' ERR
 
 SUDO_KEEPALIVE_PID=""
 cleanup_on_exit() {
-    [[ -n "$SUDO_KEEPALIVE_PID" ]] && kill "$SUDO_KEEPALIVE_PID" 2>/dev/null
+    if [[ -n "$SUDO_KEEPALIVE_PID" ]]; then kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true; fi
     reset_watermark
 }
 trap cleanup_on_exit EXIT
@@ -250,7 +225,13 @@ if [[ "${EUID}" -eq 0 ]]; then
     exit 1
 fi
 
-if ! timeout 10 bash -c 'echo > /dev/tcp/github.com/443' 2>/dev/null; then
+# curl honours proxy settings; raw /dev/tcp is only a fallback when curl is missing.
+if command -v curl >/dev/null 2>&1; then
+    github_reachable() { curl -fsSIL --max-time 10 https://github.com >/dev/null 2>&1; }
+else
+    github_reachable() { timeout 10 bash -c 'echo > /dev/tcp/github.com/443' 2>/dev/null; }
+fi
+if ! github_reachable; then
     err "Can't reach github.com — check your internet connection before running this (it downloads packages and dotfiles throughout)."
     exit 1
 fi
@@ -260,7 +241,9 @@ fi
 # GRUB theme are all handled very differently across these three families.
 # Everything else (deploying and patching the dotfiles themselves) is plain
 # file manipulation and works the same everywhere.
-if [[ -f /etc/NIXOS || -n "${NIX_STORE:-}" ]] || command -v nixos-version >/dev/null 2>&1; then
+# Only the OS itself counts: the Nix package manager (and nix-shell's NIX_STORE)
+# also exists on Arch and Fedora.
+if [[ -f /etc/NIXOS ]] || [[ "$(. /etc/os-release 2>/dev/null; printf '%s' "${ID:-}")" == nixos ]]; then
     DISTRO_FAMILY="nixos"
 elif command -v pacman >/dev/null 2>&1; then
     DISTRO_FAMILY="arch"
@@ -418,8 +401,9 @@ fi
 
 # Ask for the sudo password once up front instead of ~20 separate times
 # throughout the script. sudo caches it for a while (usually 15 min); a
-# background loop keeps it refreshed for the rest of the run.
-if [[ "$DRY_RUN" -eq 0 ]]; then
+# background loop keeps it refreshed for the rest of the run. NixOS changes
+# no system files here (packages come from the generated snippet).
+if [[ "$DISTRO_FAMILY" != nixos ]]; then
     info "This needs sudo for package installs and a few system files — asking once now."
     sudo -v
     SYSTEM_BACKUP="/var/backups/victoria-$(date +%Y%m%d-%H%M%S)-$$"

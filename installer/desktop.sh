@@ -8,10 +8,10 @@ if [[ "$IN_PLACE" -eq 1 ]]; then
 else
     step "Copying dotfiles to $CONFIG_DIR"
     if [[ -d "$CONFIG_DIR" ]]; then
-        if confirm "$CONFIG_DIR already exists. Back it up and overwrite?"; then
-            backup="$CONFIG_DIR.bak.$(date +%Y%m%d%H%M%S)"
-            mv "$CONFIG_DIR" "$backup"
-            ok "Backed up to $backup"
+        # full.sh already copied it into $BACKUP_DIR before any change.
+        if confirm "$CONFIG_DIR already exists (backed up in $BACKUP_DIR). Replace it?"; then
+            rm -rf "$CONFIG_DIR"
+            ok "Old configuration removed; the copy is in $BACKUP_DIR/.config/mango"
         else
             err "Can't continue without overwriting $CONFIG_DIR. Aborting."
             exit 1
@@ -209,7 +209,7 @@ BROWSER_COMMAND=$BROWSER_COMMAND
 APPS
 sed -i '/^bind=SUPER,w,spawn,/d; /^bind=SUPER,a,spawn,/d; /^bind=SUPER,s,spawn,/d' "$CONFIG_DIR/bind.conf"
 [[ -n "$BROWSER_COMMAND" ]] && printf 'bind=SUPER,w,spawn,%s\n' "$BROWSER_COMMAND" >> "$CONFIG_DIR/bind.conf"
-[[ "$INSTALL_DISCORD" -eq 1 ]] && printf 'bind=SUPER,a,spawn,discord --ozone-platform=wayland\n' >> "$CONFIG_DIR/bind.conf"
+[[ "$INSTALL_DISCORD" -eq 1 ]] && printf 'bind=SUPER,a,spawn,discord --enable-features=UseOzonePlatform,WebRTCPipeWireCapturer --ozone-platform=wayland\n' >> "$CONFIG_DIR/bind.conf"
 [[ "$INSTALL_SPOTIFY" -eq 1 ]] && printf 'bind=SUPER,s,spawn,spotify\n' >> "$CONFIG_DIR/bind.conf"
 if [[ -n "$BROWSER_DESKTOP" ]] && command -v xdg-settings >/dev/null 2>&1; then
     if [[ -f "/usr/share/applications/$BROWSER_DESKTOP" ]]; then
@@ -306,8 +306,14 @@ fi
 
 # ---------- GRUB (ultragrub: theme + boot entry patch) ----------
 ULTRAGRUB_DIR="$CONFIG_DIR/config/ultragrub"
+uses_grub() {
+    [[ -f /etc/default/grub ]] || return 1
+    command -v grub-mkconfig >/dev/null 2>&1 || command -v grub2-mkconfig >/dev/null 2>&1
+}
 if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
     : # already explained above: skipped, NixOS owns /etc/grub.d
+elif ! uses_grub; then
+    info "GRUB isn't the bootloader here (systemd-boot, Limine, rEFInd…) — skipping the UltraGrub theme."
 elif [[ -d "$ULTRAGRUB_DIR" ]]; then
     step "GRUB theme (UltraGrub)"
     warn "This step touches /etc/default/grub and the scripts in /etc/grub.d (your bootloader)."

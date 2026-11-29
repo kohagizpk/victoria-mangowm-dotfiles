@@ -18,8 +18,14 @@ def main():
         print(f'{"OK" if ok else "MISSING"}: {label}' + ('' if ok else f' — {hint}'))
         failures += not ok
 
-    for command in ('mango', 'quickshell', 'waybar', 'wallust', 'fish', 'awww', 'jq', 'magick', 'kitty', 'rofi', 'fuzzel', 'wlogout', 'cliphist', 'wl-copy', 'wl-paste', 'hyprlock', 'swayidle', 'nmcli', 'pactl'):
+    for command in ('mango', 'mmsg', 'quickshell', 'waybar', 'wallust', 'fish', 'awww', 'jq', 'magick', 'kitty', 'rofi', 'fuzzel', 'wlogout', 'cliphist', 'wl-copy', 'wl-paste', 'hyprlock', 'swayidle', 'nmcli', 'pactl',
+                    'grim', 'slurp', 'swappy', 'wf-recorder', 'zenity'):
         check(shutil.which(command), command, f'Install {command} with your distribution package manager.')
+    # hyprquickpaper (Super + F) imports Qt5Compat.GraphicalEffects.
+    qml_dirs = [Path(p) for var in ('QML_IMPORT_PATH', 'QML2_IMPORT_PATH') for p in os.environ.get(var, '').split(':') if p]
+    qml_dirs += [Path('/usr/lib/qt6/qml'), Path('/usr/lib64/qt6/qml'), Path('/run/current-system/sw/lib/qt-6/qml')]
+    check(any((d / 'Qt5Compat/GraphicalEffects').is_dir() for d in qml_dirs), 'Qt5Compat QML module',
+          'Install qt6-5compat (Arch), qt6-qt5compat (Fedora) or kdePackages.qt5compat (NixOS) for the wallpaper picker.')
     for name in ('config.conf', 'colors.conf', 'local/custom.conf', 'waybar/config.jsonc', 'waybar/colors.css',
                  'config/rofi/colors.rasi', 'config/fuzzel.ini'):
         path = mango / name

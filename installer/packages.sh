@@ -1,5 +1,39 @@
 #!/usr/bin/env bash
 # Sourced by full.sh after distribution, init and choices have been validated.
+
+# ly >= 1.1 ships the ly@.service template; older or distro builds ship ly.service.
+enable_ly_systemd() {
+    local unit
+    if systemctl list-unit-files --no-legend 'ly@.service' 2>/dev/null | grep -q .; then
+        unit=ly@tty2.service
+    elif systemctl list-unit-files --no-legend 'ly.service' 2>/dev/null | grep -q .; then
+        unit=ly.service
+    else
+        warn "ly provides no systemd unit (is it installed?) — enable your display manager by hand."
+        return 0
+    fi
+    if sudo systemctl enable "$unit"; then
+        ok "ly enabled as the display manager ($unit)"
+        log_adapt "Installed and enabled $unit as the display manager — Mango now shows up as a selectable session on the login screen"
+    else
+        warn "Couldn't enable $unit — enable it by hand with: sudo systemctl enable $unit"
+    fi
+}
+
+# Session entry so ly (or any other display manager) can list Mango, in case
+# the compositor package doesn't ship one. dbus-run-session gives mango its own
+# D-Bus session, which it needs when launched from a display manager.
+write_mango_session() {
+    sudo mkdir -p /usr/share/wayland-sessions
+    sudo tee /usr/share/wayland-sessions/mango.desktop >/dev/null <<'LYEOF'
+[Desktop Entry]
+Name=Mango
+Comment=MangoWM, a dwl-based Wayland compositor
+Exec=dbus-run-session mango
+Type=Application
+LYEOF
+    log_adapt "Created/updated /usr/share/wayland-sessions/mango.desktop (dbus-run-session mango) so display managers can list Mango as a session"
+}
 # ---------- Arch's own repos, on Arch-based (non-Arch) distros ----------
 # CachyOS, EndeavourOS etc. already ship Arch's [extra] repos, so this
 # is a no-op there — this only ever actually does something on distros like
@@ -90,9 +124,11 @@ else
     if confirm "Install $AUR_HELPER now? (needed for mango and other AUR packages)"; then
         sudo pacman -S --needed --noconfirm base-devel git
         TMP_AUR="$(mktemp -d)"
-        git clone "https://aur.archlinux.org/${AUR_HELPER}.git" "$TMP_AUR/$AUR_HELPER"
-        (cd "$TMP_AUR/$AUR_HELPER" && makepkg -si --noconfirm)
-        rm -rf "$TMP_AUR"
+        (
+            trap 'rm -rf "$TMP_AUR"' EXIT
+            git clone "https://aur.archlinux.org/${AUR_HELPER}.git" "$TMP_AUR/$AUR_HELPER"
+            cd "$TMP_AUR/$AUR_HELPER" && makepkg -si --noconfirm
+        )
     else
         err "Can't continue without an AUR helper. Aborting."
         exit 1
@@ -125,7 +161,8 @@ PACKAGES=(
     nemo pavucontrol nwg-look gtk4-layer-shell python-pillow
 
     # wallpaper: awww daemon + the vendored hyprquickpaper picker (jq and
-    # ImageMagick make its thumbnails); wallpapers live in ~/Pictures/Wallpapers
+    # ImageMagick make its thumbnails; jq also parses mmsg output for the
+    # Waybar tags module); wallpapers live in ~/Pictures/Wallpapers
     awww imagemagick jq
 
     # wallpaper-driven color scheme (wallust) + the two things it re-colors
@@ -165,18 +202,16 @@ PACKAGES=(
     # audio
     pipewire pipewire-pulse pipewire-alsa wireplumber
 
-    # bundled apps used by keybinds/autostart
-
     # GRUB theme (ultragrub)
     wget
-
-    # waybar tags module (parses mmsg JSON output)
-    jq
 )
 
-[[ "$INSTALL_DISCORD" -eq 1 ]] && PACKAGES+=(discord)
-[[ "$INSTALL_SPOTIFY" -eq 1 ]] && PACKAGES+=(spotify spicetify-cli)
-[[ -n "$BROWSER_PACKAGE" ]] && PACKAGES+=("$BROWSER_PACKAGE")
+# Optional apps are installed one by one afterwards: a failed browser or
+# Spotify build is reported instead of stopping the desktop install.
+OPTIONAL=()
+[[ "$INSTALL_DISCORD" -eq 1 ]] && OPTIONAL+=(discord)
+[[ "$INSTALL_SPOTIFY" -eq 1 ]] && OPTIONAL+=(spotify spicetify-cli)
+[[ -n "$BROWSER_PACKAGE" ]] && OPTIONAL+=("$BROWSER_PACKAGE")
 
 # seat management: mango (via libseat) needs elogind outside of systemd.
 # ly is the display manager on every init system; each one needs its own
@@ -189,8 +224,9 @@ case "$INIT_SYSTEM" in
     systemd) PACKAGES+=(ly) ;;
 esac
 
-step "Packages (${#PACKAGES[@]})"
+step "Packages (${#PACKAGES[@]} + ${#OPTIONAL[@]} optional)"
 info "${PACKAGES[*]}"
+[[ "${#OPTIONAL[@]}" -eq 0 ]] || info "Optional: ${OPTIONAL[*]}"
 info "Using --noconfirm so this doesn't sit waiting on an easy-to-miss prompt (e.g. picking between multiple providers for the same package)."
 if confirm "Install everything now? (builds -git AUR packages, can take a while)"; then
     # --noconfirm answers pacman's "Remove <conflicting package>?" with No and aborts,
@@ -217,6 +253,13 @@ if confirm "Install everything now? (builds -git AUR packages, can take a while)
         run "$AUR_HELPER" -S --needed "${REPLACING[@]}"
     fi
     ok "Packages installed"
+    OPTIONAL_FAILED=()
+    for pkg in "${OPTIONAL[@]}"; do
+        run "$AUR_HELPER" -S --needed --noconfirm "$pkg" || OPTIONAL_FAILED+=("$pkg")
+    done
+    if [[ "${#OPTIONAL_FAILED[@]}" -gt 0 ]]; then
+        warn "Optional apps not installed: ${OPTIONAL_FAILED[*]} — install them later with $AUR_HELPER -S."
+    fi
 else
     warn "Skipped. The rest of the script continues, but the environment won't fully work until these are installed manually."
 fi
@@ -257,19 +300,7 @@ fi
 # ---------- display manager (ly) ----------
 step "Display manager (ly)"
 
-# Wayland session entry so ly (or any other display manager) can list
-# Mango, in case the mangowm-git package doesn't ship one. dbus-run-session
-# wraps mango in its own D-Bus session, which it needs when launched from a
-# display manager instead of a TTY.
-sudo mkdir -p /usr/share/wayland-sessions
-sudo tee /usr/share/wayland-sessions/mango.desktop >/dev/null <<'LYEOF'
-[Desktop Entry]
-Name=Mango
-Comment=MangoWM, a dwl-based Wayland compositor
-Exec=dbus-run-session mango
-Type=Application
-LYEOF
-log_adapt "Created/updated /usr/share/wayland-sessions/mango.desktop (dbus-run-session mango) so display managers can list Mango as a session"
+write_mango_session
 if confirm "Hide all login sessions except Mango (with a backup)?"; then
     strip_other_sessions
 fi
@@ -295,11 +326,7 @@ case "$INIT_SYSTEM" in
             fi
         fi
 
-        if [[ "$enable_ly" -eq 1 ]]; then
-            sudo systemctl enable ly@tty2.service
-            ok "ly enabled as the display manager (ly@tty2.service)"
-            log_adapt "Installed and enabled ly@tty2.service as the display manager — Mango now shows up as a selectable session on the login screen"
-        fi
+        [[ "$enable_ly" -eq 0 ]] || enable_ly_systemd
         ;;
 
     dinit)
@@ -393,7 +420,7 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
         nemo pavucontrol nwg-look gtk4-layer-shell python3-pillow
         awww wallust ImageMagick jq swappy wf-recorder zenity cava python3 python3-gobject gtk4
         wl-clipboard cliphist wl-clip-persist
-        NetworkManager bluez blueman pulseaudio-utils power-profiles-daemon hyprlock swaylock swayidle
+        NetworkManager bluez blueman pulseaudio-utils power-profiles-daemon hyprlock swayidle
         grim slurp
         SwayNotificationCenter libnotify
         swayosd brightnessctl pamixer
@@ -403,6 +430,7 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
         jetbrains-mono-fonts google-noto-emoji-color-fonts
         pipewire pipewire-pulseaudio wireplumber
         kvantum materia-kde-kvantum
+        xdg-utils xrdb
         wget unzip
     )
 
@@ -441,39 +469,39 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
         ok "JetBrainsMono Nerd Font installed to ~/.local/share/fonts"
         log_adapt "Fedora's jetbrains-mono-fonts package doesn't include the Nerd Font icon glyphs the Quickshell bar and wlogout use -> downloaded the real Nerd Font build from the upstream GitHub releases instead of guessing at a COPR"
     else
+        rm -f "$NF_ZIP"
         warn "Couldn't download the Nerd Font — bar and wlogout icons will show as blank boxes until you install one from https://www.nerdfonts.com"
     fi
 
-
+    # swaylock-effects conflicts with plain swaylock, so plain swaylock is
+    # only the fallback when the COPR build is declined or fails.
     step "swaylock-effects (needs a COPR repo on Fedora)"
+    swaylock_effects=0
     if confirm "Enable the eddsalkield/swaylock-effects COPR and install it?"; then
         run sudo dnf copr enable -y eddsalkield/swaylock-effects || true
-        run sudo dnf install -y swaylock-effects || warn "swaylock-effects install failed; falling back to plain swaylock."
-        run sudo dnf install -y swaylock || true
+        if run sudo dnf install -y swaylock-effects; then
+            swaylock_effects=1
+        else
+            warn "swaylock-effects install failed; falling back to plain swaylock."
+        fi
     fi
+    [[ "$swaylock_effects" -eq 1 ]] || run sudo dnf install -y swaylock || warn "Couldn't install swaylock."
 
     step "materia-gtk-theme"
     run sudo dnf install -y materia-gtk-theme 2>/dev/null || warn "materia-gtk-theme isn't in Fedora's repos on this release; the GTK settings below will still point to it, install it manually (e.g. from a COPR) if it doesn't show up."
 
-    step "cliphist, wl-clipboard, wl-clip-persist, xfce-polkit, wmenu"
-    for pkg in cliphist wl-clipboard wl-clip-persist xfce4-polkit wmenu; do
+    step "xfce-polkit, wmenu"
+    for pkg in xfce4-polkit wmenu; do
         run sudo dnf install -y "$pkg" || warn "$pkg not found under that name in your Fedora repos — search 'dnf search $pkg' and adjust by hand."
     done
 
     step "ly (display manager)"
+    # The session entry is needed by any display manager, with or without ly.
+    write_mango_session
     if sudo dnf install -y ly; then
-        sudo mkdir -p /usr/share/wayland-sessions
-        sudo tee /usr/share/wayland-sessions/mango.desktop >/dev/null <<'LYEOF'
-[Desktop Entry]
-Name=Mango
-Comment=MangoWM, a dwl-based Wayland compositor
-Exec=dbus-run-session mango
-Type=Application
-LYEOF
-        log_adapt "Created/updated /usr/share/wayland-sessions/mango.desktop (dbus-run-session mango) so display managers can list Mango as a session"
         if confirm "Hide all login sessions except Mango (with a backup)?"; then
-    strip_other_sessions
-fi
+            strip_other_sessions
+        fi
         other_dm=""
         for dm in gdm sddm lightdm lxdm; do
             if systemctl is-enabled "${dm}.service" >/dev/null 2>&1; then
@@ -490,11 +518,7 @@ fi
                 enable_ly=0
             fi
         fi
-        if [[ "$enable_ly" -eq 1 ]]; then
-            sudo systemctl enable ly@tty2.service
-            ok "ly enabled as the display manager (ly@tty2.service)"
-            log_adapt "Installed and enabled ly@tty2.service as the display manager — Mango now shows up as a selectable session on the login screen"
-        fi
+        [[ "$enable_ly" -eq 0 ]] || enable_ly_systemd
     else
         warn "ly isn't available in your Fedora repos; use GDM/SDDM with the Mango session entry created above, or install ly from source."
     fi
@@ -561,7 +585,9 @@ if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
     xwayland
     nerd-fonts.jetbrains-mono  # plain jetbrains-mono lacks the bar/launcher icon glyphs
     noto-fonts-color-emoji
-    materia-theme
+    materia-theme materia-kde-theme  # GTK theme; MateriaDark for Kvantum
+    kdePackages.qtstyleplugin-kvantum libsForQt5.qtstyleplugin-kvantum
+    xdg-utils xorg.xrdb sway-audio-idle-inhibit
     # Add optional Discord/Spotify/browser packages yourself on NixOS.
     wget
   ];
@@ -578,6 +604,12 @@ if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
   };
 }
 NIXEOF
+    # KB_CONSOLE was validated as [a-zA-Z0-9_-]* in full.sh.
+    if [[ -n "${KB_CONSOLE:-}" ]]; then
+        sed -i '$ i\
+\
+  console.keyMap = "'"$KB_CONSOLE"'";' "$NIX_SNIPPET"
+    fi
     ok "Wrote $NIX_SNIPPET"
     log_adapt "NixOS: package installation and display-manager setup were NOT done imperatively — a config snippet was written to $NIX_SNIPPET instead. Add it to your flake/configuration.nix and run nixos-rebuild switch."
     warn "The GRUB theme step (ultragrub) is skipped below too — NixOS manages the bootloader declaratively via boot.loader.grub.* and would just overwrite anything ultragrub does to /etc/grub.d on the next rebuild."
