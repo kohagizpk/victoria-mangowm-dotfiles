@@ -10,7 +10,6 @@ A wallpaper-colored Wayland desktop built around [Mango](https://github.com/mang
   <a href="https://www.youtube.com/watch?v=9XtCS1BspUQ"><strong>▶Showcase</strong></a>
 </p>
 
-> The video shows an earlier version of the desktop. The layout and colors are the same, but the Control Center, Settings, launcher, notifications and lock screen have since been rebuilt in Quickshell.
 
 > **Screen sharing:** background blur is disabled to avoid a SceneFX capture crash. Animations and shadows remain available. See [screen-sharing compatibility](#screen-sharing-compatibility).
 
