@@ -85,7 +85,7 @@ Scope {
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.bottomMargin: 26
-                    text: Qt.formatDateTime(lockScope.app.now, "dddd, d MMMM")
+                    text: Qt.formatDateTime(lockScope.app.now, lockScope.app.longDate)
                     color: lockScope.app.fg; opacity: 0.7
                     font.family: "JetBrainsMono Nerd Font"; font.pixelSize: 15
                 }

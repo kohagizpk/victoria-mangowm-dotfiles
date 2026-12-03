@@ -201,3 +201,43 @@ class KeyboardTests(unittest.TestCase):
             pattern = rf'^\s+{variant}\s+{layout}:' if variant else rf'^\s+{layout}\s'
             with self.subTest(name=name):
                 self.assertRegex(text, '(?m)' + pattern)
+
+
+class DateFormatTests(unittest.TestCase):
+    def test_us_and_default_date_formats(self):
+        self.assertEqual(settings.DEFAULTS['date_format'], 'dmy')
+        self.assertEqual(settings.validate_settings(dict(settings.DEFAULTS, date_format='mdy'))['date_format'], 'mdy')
+        with self.assertRaises(ValueError):
+            settings.validate_settings(dict(settings.DEFAULTS, date_format='ymd'))
+
+
+class PowerActionTests(unittest.TestCase):
+    """Shut down/restart must tell the user why logind refused, not fail silently."""
+
+    def load(self):
+        spec = importlib.util.spec_from_file_location('session_controls_power', ROOT / 'scripts/session-controls.py')
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        return module
+
+    def test_refused_poweroff_notifies_with_the_reason(self):
+        session = self.load()
+        notes = []
+        refused = subprocess.CompletedProcess([], 1, stdout='', stderr='Interactive authentication required.')
+        with patch.object(session.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name), \
+                patch.object(session.subprocess, 'run', return_value=refused), \
+                patch.object(session, 'command', side_effect=lambda args, **kw: notes.append(args)):
+            with self.assertRaises(RuntimeError):
+                session.power('poweroff')
+        self.assertEqual(notes[0][:2], ['notify-send', '-u'])
+        self.assertIn('Could not shut down', notes[0])
+        self.assertIn('polkit agent', notes[0][-1])
+
+    def test_successful_reboot_is_quiet(self):
+        session = self.load()
+        ok = subprocess.CompletedProcess([], 0, stdout='', stderr='')
+        with patch.object(session.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name), \
+                patch.object(session.subprocess, 'run', return_value=ok) as run, \
+                patch.object(session, 'command') as notify:
+            session.power('reboot')
+        self.assertEqual(run.call_args_list[0].args[0], ['loginctl', 'reboot'])
+        notify.assert_not_called()

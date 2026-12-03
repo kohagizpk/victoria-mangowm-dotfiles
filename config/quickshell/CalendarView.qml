@@ -9,7 +9,9 @@ Item {
     implicitHeight: column.implicitHeight
 
     property date month: new Date(app.now.getFullYear(), app.now.getMonth(), 1)
-    readonly property int offset: (new Date(month.getFullYear(), month.getMonth(), 1).getDay() + 6) % 7
+    // Weeks start on Monday, or on Sunday with US dates.
+    readonly property bool sundayFirst: app.usDates
+    readonly property int offset: (new Date(month.getFullYear(), month.getMonth(), 1).getDay() + (sundayFirst ? 0 : 6)) % 7
     readonly property int days: new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()
     readonly property bool currentMonth: month.getMonth() === app.now.getMonth() && month.getFullYear() === app.now.getFullYear()
     function step(delta) { month = new Date(month.getFullYear(), month.getMonth() + delta, 1) }
@@ -57,7 +59,7 @@ Item {
             columns: 7; rowSpacing: 3; columnSpacing: 3
             Layout.fillWidth: true
             Repeater {
-                model: ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+                model: view.sundayFirst ? ["SU", "MO", "TU", "WE", "TH", "FR", "SA"] : ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
                 Label { required property string modelData; text: modelData; Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; opacity: 0.4; font.pixelSize: 10; font.letterSpacing: 1 }
             }
             Repeater {
@@ -71,7 +73,7 @@ Item {
                     implicitHeight: 28
                     radius: 8
                     color: today ? view.app.accent : "transparent"
-                    border.color: valid && !today && index % 7 >= 5 ? Qt.alpha(view.app.accent, 0.15) : "transparent"
+                    border.color: valid && !today && (view.sundayFirst ? index % 7 === 0 || index % 7 === 6 : index % 7 >= 5) ? Qt.alpha(view.app.accent, 0.15) : "transparent"
                     Label {
                         anchors.centerIn: parent
                         text: parent.valid ? parent.day : ""

@@ -157,6 +157,9 @@ ShellRoot {
     onLockedChanged: if (locked) { popup = ""; settingsPage = ""; launcherOpen = false; clipboardOpen = false; refreshProfile() }
     Lock { app: root }
 
+    // US dates (Settings → Bar & clock): month first, weeks start on Sunday.
+    readonly property bool usDates: prefs.date_format === "mdy"
+    readonly property string longDate: usDates ? "dddd, MMMM d" : "dddd, d MMMM"
     property bool visualizer: prefs.show_visualizer !== false && !focused && Mpris.players.values.some(p => p.isPlaying)
     function command(args) { Quickshell.execDetached(args) }
     function script(name, args) { command(["python3",home+"/.config/mango/scripts/"+name].concat(args||[])) }
@@ -178,7 +181,9 @@ ShellRoot {
     readonly property bool dndAvailable: true
     function setDnd(on) { setQuick("dnd", on) }
     Notifications { id: notificationCenter; app: root; Component.onCompleted: root.notifications = notificationCenter }
-    FileView { path: root.home+"/.config/mango/waybar/colors.css"; watchChanges: true; onFileChanged: reload(); onLoaded: { let c={}; let pattern=/@define-color\s+(\w+)\s+(#[0-9a-fA-F]{6})/g; let m; while((m=pattern.exec(text()))!==null)c[m[1]]=m[2]; if(c.background)root.palette=c } }
+    // The palette file is replaced atomically by theme.py, which inotify can miss;
+    // theme.py therefore also calls the reloadPalette IPC after every render.
+    FileView { id: paletteFile; path: root.home+"/.config/mango/waybar/colors.css"; watchChanges: true; onFileChanged: reload(); onLoaded: { let c={}; let pattern=/@define-color\s+(\w+)\s+(#[0-9a-fA-F]{6})/g; let m; while((m=pattern.exec(text()))!==null)c[m[1]]=m[2]; if(c.background)root.palette=c } }
     Process { id: backendProc; running: true; command: ["python3",Qt.resolvedUrl("backend.py").toString().replace("file://","")]; stdout: SplitParser { onRead: line => { try {root.data=JSON.parse(line)}catch(e){console.warn(e)} } } onExited: backendRetry.start() }
     Timer { id: backendRetry; interval: 3000; onTriggered: backendProc.running = true }
     Process { id: tagWatch; running: true; command:["mmsg","watch","all-tags"]; stdout: SplitParser { onRead: line => {try{root.tags=JSON.parse(line).all_tags||[]}catch(e){}} } onExited: tagRetry.start() }
@@ -206,6 +211,7 @@ ShellRoot {
         function set(key:string,value:string):void {if(root.quickKeys.indexOf(key)>=0){try{root.setQuick(key,JSON.parse(value))}catch(e){console.warn(e)}}}
         function get(key:string):string {return JSON.stringify(root[key])}
         function recording(on:bool):void {root.recording=on; root.recordingSince=Date.now()}
+        function reloadPalette():void {paletteFile.reload()}
         function quick():string {return JSON.stringify({sink:root.sink?root.sink.name:null,volume:root.audioLabel(false),muted:root.audioMuted(false),source:root.source?root.source.name:null,micVolume:root.audioLabel(true),micMuted:root.audioMuted(true),nightLight:root.nightLight,nightTemp:root.nightTemp,caffeine:root.caffeine,dnd:root.dnd,dndAvailable:root.dndAvailable,performance:root.performance,focus:root.focused,profile:root.profile.name,settingsPage:root.settingsPage,kb:root.kbLabel,kbLayouts:root.kbLayouts.length,recording:root.recording,wallRotate:root.wallRotate,weather:root.weather})} }
     Variants {
         model: Quickshell.screens
@@ -259,15 +265,15 @@ ShellRoot {
                     Repeater { model:root.data.battery||[]; BarChip {required property var modelData; text:"󰁹 "+modelData.percent+"%";tip:modelData.status} }
                     BarChip { visible:root.kbLayouts.length>1; text:"󰌌 "+root.kbLabel; tip:root.kbCurrent+" · click to switch"; onClicked:root.command(["mmsg","dispatch","switch_keyboard_layout"]) }
                     BarChip { text:"󰤨 "+(root.data.network||"Offline").substring(0,16); tip:root.data.networkTip||"" }
-                    BarChip { visible:root.stats; ink:root.data.temperature>=80?"#ff8080":root.fg; text:" "+(root.data.temperature===null?"—":root.data.temperature||"—")+"°C" }
+                    BarChip { visible:root.stats && root.data.temperature !== null && root.data.temperature !== undefined; ink:root.data.temperature>=80?"#ff8080":root.fg; text:" "+root.data.temperature+"°C" }
                     BarChip { visible:root.media && root.player!==null; text:(root.player&&root.player.isPlaying?"󰐊 ":"󰏤 ")+(root.player?(root.player.trackArtist+" · "+root.player.trackTitle).substring(0,bar.width<1700?23:36):""); tip:root.player?root.player.trackTitle:""; onClicked:button=>{if(button===Qt.RightButton)openPopup("media");else if(root.player){if(button===Qt.MiddleButton && root.player.canGoPrevious)root.player.previous();else if(root.player.canTogglePlaying)root.player.togglePlaying()}} }
                     BarChip { visible:root.visualizer; text:root.cava; ink:root.accent }
-                    BarChip { text:Qt.formatDateTime(clock.date,bar.altClock?"dd/MM/yyyy":(root.prefs.clock_24h===false?"hh:mm":"HH:mm")+(root.prefs.clock_seconds===false?"":":ss")+(root.prefs.clock_24h===false?" AP":"")); selected:true; onClicked:button=>button===Qt.RightButton?openPopup("calendar"):bar.altClock=!bar.altClock }
+                    BarChip { text:Qt.formatDateTime(clock.date,bar.altClock?(root.usDates?"MM/dd/yyyy":"dd/MM/yyyy"):(root.prefs.clock_24h===false?"hh:mm":"HH:mm")+(root.prefs.clock_seconds===false?"":":ss")+(root.prefs.clock_24h===false?" AP":"")); selected:true; onClicked:button=>button===Qt.RightButton?openPopup("calendar"):bar.altClock=!bar.altClock }
                     BarChip { visible:root.recording; ink:"#ff6b6b"; text:"● "+(function(){ const s=Math.max(0,Math.floor((root.now-root.recordingSince)/1000)); return Math.floor(s/60)+":"+String(s%60).padStart(2,"0") })(); tip:"Recording · click to stop"; onClicked:root.command(["bash",root.home+"/.config/mango/scripts/record.sh","stop"]) }
                     BarChip { visible:root.weatherOn && root.weather!==null; text:root.weather?root.weather.icon+" "+root.weather.temp+"°":""; tip:root.weather?root.weather.area+" · "+root.weather.desc+" · feels "+root.weather.feels+"°":""; onClicked:openPopup("calendar") }
                     BarChip { visible:root.dnd || (root.notifications !== null && root.notifications.history.length>0); text:(root.dnd?"󰂛":"󰂚")+(root.notifications !== null && root.notifications.history.length?" "+root.notifications.history.length:""); tip:(root.dnd?"Do not disturb is on":"Notifications")+" · right-click toggles DND"; onClicked:button=>button===Qt.RightButton?root.setDnd(!root.dnd):openPopup("control") }
                     BarChip { text:"";tip:"Control center";onClicked:openPopup("control") }
-                    BarChip { text:"⏻";ink:root.accent;onClicked:button=>root.command(button===Qt.RightButton?["loginctl","poweroff"]:button===Qt.MiddleButton?["loginctl","reboot"]:["wlogout","-l",root.home+"/.config/mango/config/wlogout/layout","-C",root.home+"/.config/mango/config/wlogout/style.css"]) }
+                    BarChip { text:"⏻";ink:root.accent;onClicked:button=>button===Qt.RightButton?root.script("session-controls.py",["poweroff"]):button===Qt.MiddleButton?root.script("session-controls.py",["reboot"]):root.command(["wlogout","-l",root.home+"/.config/wlogout/layout","-C",root.home+"/.config/wlogout/style.css"]) }
                 }
             }
         }

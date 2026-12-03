@@ -26,9 +26,17 @@ dbus-update-activation-environment \
 
 
 # ---------- Áudio ----------
-pgrep -x pipewire >/dev/null || pipewire &
-pgrep -x wireplumber >/dev/null || wireplumber &
-pgrep -x pipewire-pulse >/dev/null || pipewire-pulse &
+uid=$(id -u)
+# systemd distros (Arch, CachyOS, Fedora) socket-activate PipeWire as user units:
+# starting a second, unmanaged copy here leaves two daemons fighting and no
+# default device. Only start them by hand where no user unit exists (dinit/OpenRC).
+if command -v systemctl >/dev/null 2>&1 && systemctl --user cat pipewire.service >/dev/null 2>&1; then
+    systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service >/dev/null 2>&1 &
+else
+    pgrep -u "$uid" -x pipewire >/dev/null || pipewire &
+    pgrep -u "$uid" -x wireplumber >/dev/null || wireplumber &
+    pgrep -u "$uid" -x pipewire-pulse >/dev/null || pipewire-pulse &
+fi
 
 # ---------- Desktop portals ----------
 # D-Bus activates portals on demand with the environment imported above.
@@ -63,6 +71,15 @@ if command -v xfce-polkit >/dev/null 2>&1; then
     pgrep -u "$uid" -x xfce-polkit >/dev/null || xfce-polkit >/dev/null 2>&1 &
 elif [ -x /usr/lib/xfce-polkit/xfce-polkit ]; then
     pgrep -u "$uid" -f xfce-polkit >/dev/null || /usr/lib/xfce-polkit/xfce-polkit >/dev/null 2>&1 &
+else
+    # polkit-gnome is in the official repos (xfce-polkit is AUR-only).
+    for agent in /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 \
+                 /usr/libexec/polkit-gnome-authentication-agent-1; do
+        if [ -x "$agent" ]; then
+            pgrep -u "$uid" -f polkit-gnome-authentication-agent-1 >/dev/null || "$agent" >/dev/null 2>&1 &
+            break
+        fi
+    done
 fi
 # não suspende enquanto toca áudio
 if command -v sway-audio-idle-inhibit >/dev/null 2>&1; then
@@ -75,21 +92,25 @@ if [ -n "${DISPLAY:-}" ] && command -v xrdb >/dev/null 2>&1; then
     echo "Xft.dpi: 96" | xrdb -merge
 fi
 
-# ---------- Apps (chosen by install.sh) ----------
-if [ -r "$HOME/.config/mango/apps.conf" ]; then
-    . "$HOME/.config/mango/apps.conf"
-    [ "${START_DISCORD:-0}" = 1 ] && discord --ozone-platform=wayland &
-    [ "${START_SPOTIFY:-0}" = 1 ] && spotify &
-    if [ "${START_BROWSER:-0}" = 1 ]; then
-        case "${BROWSER_COMMAND:-}" in
-            helium-browser|firefox|brave) "$BROWSER_COMMAND" & ;;
-        esac
+# ---------- Apps (chosen by install.sh) + personal startup ----------
+# Started only once the bar is up: tray icons (Discord, Spotify, ...) register
+# with the bar's StatusNotifier watcher and are lost if it doesn't exist yet.
+(
+    sh "$HOME/.config/mango/scripts/wait-for-bar.sh"
+    if [ -r "$HOME/.config/mango/apps.conf" ]; then
+        . "$HOME/.config/mango/apps.conf"
+        [ "${START_DISCORD:-0}" = 1 ] && discord --ozone-platform=wayland &
+        [ "${START_SPOTIFY:-0}" = 1 ] && spotify &
+        if [ "${START_BROWSER:-0}" = 1 ]; then
+            case "${BROWSER_COMMAND:-}" in
+                helium-browser|firefox|brave) "$BROWSER_COMMAND" & ;;
+            esac
+        fi
     fi
-fi
+    # Personal startup commands stay outside managed files.
+    [ ! -r "$HOME/.config/mango/local/autostart.sh" ] || sh "$HOME/.config/mango/local/autostart.sh" &
+) &
 # Spicetify is intentionally applied manually after Spotify updates.
-
-# Personal startup commands stay outside managed files.
-[ ! -r "$HOME/.config/mango/local/autostart.sh" ] || sh "$HOME/.config/mango/local/autostart.sh" &
 
 # Show guided setup until the user completes it.
 python3 "$HOME/.config/mango/scripts/victoria-controls.py" --first-run &

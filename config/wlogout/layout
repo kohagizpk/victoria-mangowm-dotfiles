@@ -18,19 +18,19 @@
 	}
 	{
 	    "label" : "hibernate",
-	    "action" : "loginctl hibernate",
+	    "action" : "python3 ~/.config/mango/scripts/session-controls.py hibernate",
 	    "text" :"HIBERNATE",
 	   	"keybind" : "h"
 	}
 	{
 	    "label" : "shutdown",
-	    "action" : "loginctl poweroff",
+	    "action" : "python3 ~/.config/mango/scripts/session-controls.py poweroff",
 	    "text" :"SHUTDOWN",
 	   	"keybind" : "u"
 	}
 	{
 	    "label" : "reboot",
-	    "action" : "loginctl reboot",
+	    "action" : "python3 ~/.config/mango/scripts/session-controls.py reboot",
 	    "text" :"REBOOT",
 	   	"keybind" : "r"
 	    

@@ -616,9 +616,14 @@ PanelWindow {
                 app: win.app; title: "Clock"; icon: "󰥔"
                 ToggleRow { key: "clock_24h"; label: "24-hour clock" }
                 ToggleRow { key: "clock_seconds"; label: "Show seconds" }
+                SettingRow {
+                    app: win.app; label: "Date format"; hint: "Also sets the first day of the week in the calendar."
+                    Choice { options: [{ label: "31/12 · Monday", value: "dmy" }, { label: "12/31 · Sunday (US)", value: "mdy" }]; value: win.v("date_format"); onPicked: x => win.set("date_format", x) }
+                }
                 Label {
                     opacity: 0.55; font.pixelSize: 11
                     text: "Preview: " + Qt.formatDateTime(win.app.now, (win.v("clock_24h") ? "HH:mm" : "hh:mm") + (win.v("clock_seconds") ? ":ss" : "") + (win.v("clock_24h") ? "" : " AP"))
+                          + "  ·  " + Qt.formatDateTime(win.app.now, win.v("date_format") === "mdy" ? "MM/dd/yyyy · dddd, MMMM d" : "dd/MM/yyyy · dddd, d MMMM")
                 }
             }
             Card {

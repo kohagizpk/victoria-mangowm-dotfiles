@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+cd "$HOME"  # launched apps inherit the working directory
 set -eu
 root="$HOME/.config/mango"
 case "${1:-}" in quickshell|waybar) ;; *) echo 'Usage: bar-switch.sh quickshell|waybar' >&2; exit 2;; esac

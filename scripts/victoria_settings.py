@@ -23,7 +23,7 @@ DEFAULTS = dict(font_size=12, gaps=8, border=2, radius=12, opacity=0.96,
                 show_stats=True, show_media=True, show_visualizer=True, show_tray=True,
                 clock_seconds=True, clock_24h=True, notification_position='top-right',
                 notification_timeout=8, notification_width=400, notification_images=True, idle_enabled=False, idle_lock_minutes=10, idle_screen_minutes=15, idle_suspend_minutes=0,
-                repeat_rate=25, repeat_delay=600)
+                repeat_rate=25, repeat_delay=600, date_format='dmy')
 PROFILES = {
     'Minimal': dict(font_size=12, gaps=4, border=1, radius=6, opacity=1.0, animations=False, blur=False),
     'Comfort': dict(font_size=14, gaps=10, border=2, radius=12, opacity=0.98, animations=True, blur=False),
@@ -129,6 +129,8 @@ def validate_settings(data):
         raise ValueError('Invalid bar position or color mode.')
     if result['idle_enabled'] and (result['idle_screen_minutes'] < result['idle_lock_minutes'] or (result['idle_suspend_minutes'] and result['idle_suspend_minutes'] < result['idle_screen_minutes'])):
         raise ValueError('Idle times must follow lock ≤ screen off ≤ suspend. Set suspend to 0 to disable it.')
+    if result['date_format'] not in ('dmy', 'mdy'):
+        raise ValueError('Invalid date format.')
     if result['animation_speed'] not in ('fast', 'normal', 'relaxed'):
         raise ValueError('Invalid animation speed.')
     if result['notification_position'] not in ('top-right', 'top-left', 'bottom-right', 'bottom-left'):
@@ -457,7 +459,9 @@ def apply_setup(keyboard, layout, scale, terminal, browser, secondary='None', sw
 def diagnostics():
     rows = []
     for name in ('mango', 'quickshell', 'wallust', 'swaync', 'rofi', 'awww', 'jq', 'magick', 'qs', 'pipewire', 'wireplumber', 'cava', 'hyprlock', 'swayidle', 'wlsunset', 'grim', 'slurp'):
-        rows.append((bool(shutil.which(name)), name, f'Install {name} using your distribution package manager.'))
+        found = shutil.which(name) or (name == 'wallust' and any(os.access(p, os.X_OK) for p in (HOME / '.local/bin/wallust', HOME / '.cargo/bin/wallust')))
+        rows.append((bool(found), name, f'Install {name} using your distribution package manager.'
+                     + (' Fedora has no package: run "cargo install wallust --locked".' if name == 'wallust' else '')))
     for name in ('config.conf', 'local/custom.conf', 'waybar/config.jsonc'):
         rows.append(((MANGO / name).is_file(), name, 'Run the dotfiles installer in config-only mode.'))
     if shutil.which('mango'):

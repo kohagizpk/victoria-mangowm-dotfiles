@@ -28,9 +28,19 @@ PICKER_CONFIG = MANGO / 'hyprquickpaper/config.json'
 IMAGE_SUFFIXES = {'.jpg', '.jpeg', '.png', '.webp'}
 
 
+def wallust_binary():
+    """wallust from PATH, or a cargo/user install the session PATH may not include
+    (Fedora has no package: the installer builds it with cargo)."""
+    # The cargo build only exists when the distro's wallust was missing or too old, so it wins.
+    for candidate in (HOME / '.local/bin/wallust', HOME / '.cargo/bin/wallust', shutil.which('wallust')):
+        if candidate and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
 def wallust_render_config(config):
     """Adapt the bundled v4 extraction options for stable Wallust v3."""
-    version = subprocess.run(['wallust', '--version'], capture_output=True, text=True,
+    version = subprocess.run([wallust_binary() or 'wallust', '--version'], capture_output=True, text=True,
                              check=True, timeout=5).stdout
     match = re.search(r'wallust\s+(\d+)\.', version)
     if not match:
@@ -81,6 +91,16 @@ def ensure_wallpaper_folder():
             if image.suffix.lower() in IMAGE_SUFFIXES:
                 shutil.copy2(image, WALLPAPERS / image.name)
     return WALLPAPERS
+
+
+def ensure_fastfetch_folder():
+    """~/Pictures/Fastfetch holds the terminal logo images (scripts/fastfetch.sh)."""
+    folder = HOME / 'Pictures/Fastfetch'
+    folder.mkdir(parents=True, exist_ok=True)
+    example = MANGO / 'config/terminal_configs/img_terminal/example.png'
+    if example.is_file() and not any(p.suffix.lower() in IMAGE_SUFFIXES | {'.gif'} for p in folder.iterdir()):
+        shutil.copy2(example, folder / 'victoria-example.png')
+    return folder
 
 
 def saved_wallpaper():
@@ -159,8 +179,10 @@ def setup():
     config = config.replace("'~/.cache/wallust/victoria-palette.json'", json.dumps(str(CACHE / 'victoria-palette.json')))
     atomic_write(target / 'wallust.toml', config)
     ensure_wallpaper_folder()
-    fish = CONFIG / 'fish/conf.d/victoria-wallust.fish'
-    atomic_write(fish, (MANGO / 'config/fish/conf.d/victoria-wallust.fish').read_text())
+    ensure_fastfetch_folder()
+    # Every managed fish snippet: palette sequences and the fastfetch wrapper.
+    for snippet in sorted((MANGO / 'config/fish/conf.d').glob('victoria-*.fish')):
+        atomic_write(CONFIG / 'fish/conf.d' / snippet.name, snippet.read_text())
     # Select before rewriting Waypaper, so multi-monitor choices are preserved.
     image = saved_wallpaper()
     path = CONFIG / 'waypaper/config.ini'
@@ -263,7 +285,7 @@ def apply(image=None, install=False):
         settings_path = MANGO / 'local/settings.json'
         settings = json.loads(settings_path.read_text()) if settings_path.exists() else {}
         fixed = settings.get('color_mode') == 'fixed'
-        if not fixed and not shutil.which('wallust'):
+        if not fixed and not wallust_binary():
             raise RuntimeError('wallust is missing; install it and run scripts/wallust-reload.sh again.')
         # Skip Wallust's global PTY writes: Fish applies cached OSC sequences itself.
         # Explicit paths avoid an unrelated XDG_CONFIG_HOME selecting another config.
@@ -289,7 +311,7 @@ def apply(image=None, install=False):
                 template = config['templates'][name]['template']
                 staged_config += f'{name} = {{ template = {json.dumps(template)}, target = {json.dumps(str(staging / name))} }}\n'
             (staging / 'wallust.toml').write_text(staged_config)
-            command = ['wallust', '--skip-sequences', '--no-hooks', '--config-file', str(staging / 'wallust.toml'),
+            command = [wallust_binary() or 'wallust', '--skip-sequences', '--no-hooks', '--config-file', str(staging / 'wallust.toml'),
                        '--templates-dir', str(CONFIG / 'wallust/templates'), 'run', str(selected)]
             with (CACHE / 'victoria.log').open('a') as log:
                 log.write(f'\nWallpaper: {selected}\n'); log.flush()
@@ -329,6 +351,13 @@ def apply(image=None, install=False):
             # Mango watches colors.conf; only refresh an already-running Waybar.
             if shutil.which('pkill'):
                 subprocess.run(['pkill', '-USR2', '-u', str(os.getuid()), '-x', 'waybar'], check=False)
+        # The Quickshell bar may miss the atomic file replacement; tell it directly.
+        if not install and os.environ.get('WAYLAND_DISPLAY') and shutil.which('quickshell'):
+            try:
+                subprocess.run(['quickshell', 'ipc', '-p', str(MANGO / 'quickshell'), 'call', 'bar', 'reloadPalette'],
+                               check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         # SwayNC imports Waybar's palette; refresh it after each successful render.
         if shutil.which('swaync-client') and os.environ.get('WAYLAND_DISPLAY'):
             try:

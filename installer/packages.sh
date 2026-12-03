@@ -158,7 +158,7 @@ PACKAGES=(
     kitty foot fish fastfetch
 
     # file manager & misc GUI utilities
-    nemo pavucontrol nwg-look gtk4-layer-shell python-pillow
+    nemo nemo-fileroller pavucontrol nwg-look gtk4-layer-shell python-pillow
 
     # wallpaper: awww daemon + the vendored hyprquickpaper picker (jq and
     # ImageMagick make its thumbnails; jq also parses mmsg output for the
@@ -181,7 +181,7 @@ PACKAGES=(
     swaync libnotify
     swayosd brightnessctl pamixer
     hyprlock swaylock-effects swayidle
-    xfce-polkit
+    xfce-polkit polkit-gnome
 
     # session / logout, blue light filter
     wlogout wlsunset
@@ -424,7 +424,7 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
         grim slurp
         SwayNotificationCenter libnotify
         swayosd brightnessctl pamixer
-        wlogout wlsunset
+        wlogout wlsunset polkit-gnome nemo-fileroller
         xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
         xorg-x11-server-Xwayland
         jetbrains-mono-fonts google-noto-emoji-color-fonts
@@ -451,6 +451,22 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
         fi
     else
         warn "Skipped. The rest of the script continues, but the environment won't fully work until these are installed manually."
+    fi
+
+    # Fedora has no wallust package (and a third-party one may be too old for the
+    # templates): build the tested release with cargo and expose it in ~/.local/bin,
+    # where scripts/theme.py also looks when the session PATH doesn't include cargo's.
+    wallust_major="$(wallust --version 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)"
+    if [[ -z "$wallust_major" || "$wallust_major" -lt 3 ]]; then
+        step "Wallust (built with cargo — Fedora has no package)"
+        if run sudo dnf install -y cargo && run cargo install wallust --version 3.5.1 --locked; then
+            mkdir -p "$HOME/.local/bin"
+            ln -sf "$HOME/.cargo/bin/wallust" "$HOME/.local/bin/wallust"
+            ok "wallust $(~/.cargo/bin/wallust --version 2>/dev/null | head -1) installed in ~/.cargo/bin"
+            log_adapt "Fedora: built wallust 3.5.1 with cargo (no distro package) and linked it into ~/.local/bin"
+        else
+            warn "Couldn't build wallust with cargo — wallpaper colors stay on the bundled palette. Retry: cargo install wallust --version 3.5.1 --locked"
+        fi
     fi
 
     # Fedora's jetbrains-mono-fonts package is the PLAIN font, not the Nerd
@@ -572,7 +588,7 @@ if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
 { pkgs, ... }: {
   environment.systemPackages = with pkgs; [
     quickshell kdePackages.qt5compat waybar rofi fuzzel foot kitty fish fastfetch
-    nemo pavucontrol nwg-look gtk4-layer-shell
+    nemo nemo-fileroller pavucontrol nwg-look gtk4-layer-shell
     awww imagemagick jq swappy wf-recorder zenity
     wallust cava (python3.withPackages (ps: [ ps.pygobject3 ps.pillow ]))
     wl-clipboard cliphist wl-clip-persist
@@ -580,7 +596,7 @@ if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
     grim slurp
     swaynotificationcenter libnotify
     swayosd brightnessctl pamixer swayidle hyprlock swaylock-effects
-    xfce.xfce4-polkit wlogout wlsunset
+    xfce.xfce4-polkit polkit_gnome wlogout wlsunset
     xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
     xwayland
     nerd-fonts.jetbrains-mono  # plain jetbrains-mono lacks the bar/launcher icon glyphs

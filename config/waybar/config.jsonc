@@ -134,8 +134,8 @@
         "format": "⏻",
         "tooltip": false,
         "on-click": "wlogout",
-        "on-click-right": "loginctl poweroff",
-        "on-click-middle": "loginctl reboot"
+        "on-click-right": "python3 ~/.config/mango/scripts/session-controls.py poweroff",
+        "on-click-middle": "python3 ~/.config/mango/scripts/session-controls.py reboot"
     },
     "mpris": {
     "format": "{player_icon} {artist} - {title}",

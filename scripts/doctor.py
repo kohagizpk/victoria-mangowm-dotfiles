@@ -20,7 +20,8 @@ def main():
 
     for command in ('mango', 'mmsg', 'quickshell', 'waybar', 'wallust', 'fish', 'awww', 'jq', 'magick', 'kitty', 'rofi', 'fuzzel', 'wlogout', 'cliphist', 'wl-copy', 'wl-paste', 'hyprlock', 'swayidle', 'nmcli', 'pactl',
                     'grim', 'slurp', 'swappy', 'wf-recorder', 'zenity'):
-        check(shutil.which(command), command, f'Install {command} with your distribution package manager.')
+        found = shutil.which(command) or (command == 'wallust' and any(os.access(Path.home() / sub / 'wallust', os.X_OK) for sub in ('.local/bin', '.cargo/bin')))
+        check(found, command, f'Install {command} with your distribution package manager.')
     # hyprquickpaper (Super + F) imports Qt5Compat.GraphicalEffects.
     qml_dirs = [Path(p) for var in ('QML_IMPORT_PATH', 'QML2_IMPORT_PATH') for p in os.environ.get(var, '').split(':') if p]
     qml_dirs += [Path('/usr/lib/qt6/qml'), Path('/usr/lib64/qt6/qml'), Path('/run/current-system/sw/lib/qt-6/qml')]

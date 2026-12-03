@@ -157,7 +157,7 @@ Item {
                     Layout.fillWidth: true
                     spacing: 0
                     Label { text: view.app.profile.name || Quickshell.env("USER"); font.bold: true; font.pixelSize: 13 }
-                    Label { text: Qt.formatDateTime(view.app.now, "dddd, d MMMM"); opacity: 0.55; font.pixelSize: 10 }
+                    Label { text: Qt.formatDateTime(view.app.now, view.app.longDate); opacity: 0.55; font.pixelSize: 10 }
                 }
                 Chip { text: ""; tip: "Settings"; surface: view.app.bg; ink: view.app.fg; accent: view.app.accent; onClicked: { view.app.popup = ""; view.app.openSettings("appearance") } }
                 Chip { text: "󰌾"; tip: "Lock"; surface: view.app.bg; ink: view.app.fg; accent: view.app.accent; onClicked: view.run("session-controls.py", ["lock"]) }
@@ -404,8 +404,8 @@ Item {
                 spacing: 4
                 Action { icon: "󰶐"; label: "Screens off"; onActivated: view.run("session-controls.py", ["screen-off"]) }
                 Action { icon: "󰒲"; label: "Suspend"; onActivated: view.run("session-controls.py", ["suspend"]) }
-                Action { icon: "󰜉"; label: "Restart"; danger: true; confirm: true; onActivated: view.app.command(["loginctl", "reboot"]) }
-                Action { icon: "⏻"; label: "Shut down"; danger: true; confirm: true; onActivated: view.app.command(["loginctl", "poweroff"]) }
+                Action { icon: "󰜉"; label: "Restart"; danger: true; confirm: true; onActivated: view.app.script("session-controls.py", ["reboot"]) }
+                Action { icon: "⏻"; label: "Shut down"; danger: true; confirm: true; onActivated: view.app.script("session-controls.py", ["poweroff"]) }
             }
         }
     }

@@ -9,6 +9,14 @@ from victoria_settings import atomic, MANGO, HOME, read_settings, save_appearanc
 
 def install():
     # Migrate preserved overrides too, including installations without settings.json.
+    # Options removed from Mango (0.19.9 dropped drag_tile_small) make the whole
+    # config fail validation, which also blocks Victoria Settings from saving.
+    for conf in (MANGO / 'config.conf', MANGO / 'local/custom.conf'):
+        if conf.exists():
+            text = conf.read_text()
+            fixed = re.sub(r'(?m)^(\s*drag_tile_small\s*=.*)$', r'# \1  # removed in Mango 0.19.9', text)
+            if fixed != text:
+                atomic(conf, fixed)
     custom = MANGO / 'local/custom.conf'
     if custom.exists():
         atomic(custom, re.sub(r'(?m)^(\s*blur(?:_layer)?\s*=\s*)[^#\n]+', r'\g<1>0', custom.read_text()))
@@ -91,6 +99,9 @@ def install():
             text = layout.read_text().replace('swaylock -f', 'python3 ~/.config/mango/scripts/session-controls.py lock')
             text = re.sub(r'("action"\s*:\s*)"hyprlock"', r'\1"python3 ~/.config/mango/scripts/session-controls.py lock"', text)
             text = text.replace('loginctl suspend', 'python3 ~/.config/mango/scripts/session-controls.py suspend')
+            # Shut down/restart/hibernate report a refused action instead of failing silently.
+            text = re.sub(r'("action"\s*:\s*)"(?:loginctl|systemctl) (poweroff|reboot|hibernate)"',
+                          r'\1"python3 ~/.config/mango/scripts/session-controls.py \2"', text)
             atomic(layout, text)
 
     if (MANGO / 'local/settings.json').exists():

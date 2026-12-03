@@ -4,6 +4,7 @@
 #
 # The picker opens on the focused monitor and applies the wallpaper only there,
 # so each monitor can get its own image (open it again on the other one).
+cd "$HOME"  # launched apps inherit the working directory
 dir="$HOME/.config/mango/hyprquickpaper"
 mkdir -p "$HOME/Pictures/Wallpapers"
 

@@ -165,7 +165,7 @@ Workspace tags, microphone and volume (live from PipeWire; scroll to change, rig
 | --- | --- |
 | **Profile** | Display name and profile picture (from `~/Pictures/Avatars`, your Pictures, your wallpapers or any file). Saved as `~/.face` |
 | **Appearance** | Profiles, palette source (wallpaper or a fixed accent), spacing, borders, corners, opacity, text size, animations, wallpaper rotation and night light, with a live preview |
-| **Bar & clock** | Position, margin, modules, 24-hour clock, seconds, weather |
+| **Bar & clock** | Position, margin, modules, 24-hour clock, seconds, date format (31/12 with Monday first, or US 12/31 with Sunday first), weather |
 | **Notifications** | Corner, duration, width, images |
 | **Keyboard & mouse** | Pointer size, focus follows mouse, touchpad, key repeat |
 | **Lock & idle** | Lock, screens off and suspend timers |
@@ -286,7 +286,7 @@ Keep custom changes in `~/.config/mango/local/`:
 | `autostart.sh` | Extra personal startup commands |
 | `performance.conf` | Generated visual-performance override; do not use for permanent preferences |
 
-Other personal data: wallpapers in `~/Pictures/Wallpapers`, avatar candidates in `~/Pictures/Avatars`, the profile picture in `~/.face`, quick settings (night light, weather, rotation) in `~/.local/state/victoria/quick.json`.
+Other personal data: wallpapers in `~/Pictures/Wallpapers`, terminal logo images in `~/Pictures/Fastfetch` (a random one shows in every new terminal; with none, the distro logo), avatar candidates in `~/Pictures/Avatars`, the profile picture in `~/.face`, quick settings (night light, weather, rotation) in `~/.local/state/victoria/quick.json`.
 
 Monitor detection uses available driver modes and does not invent refresh rates. It cannot infer your physical monitor arrangement; use Setup or personal monitor rules for your layout.
 
@@ -325,6 +325,11 @@ Start with the read-only diagnostic:
 | Colors do not update | Settings → Health → Refresh colors, or run the command below and inspect the Wallust log |
 | Bar shows nothing or crashes | Rebuild Quickshell after a Qt upgrade; it warns in `quickshell log -p ~/.config/mango/quickshell` |
 | Screen recording does nothing | Install `wf-recorder` |
+| Shut down or restart does nothing | A notification explains why. Usually another session is open (for example the text console that ran the installer): close it, or approve the password prompt from the polkit agent |
+| Volume and microphone show "-" | PipeWire isn't running. On systemd distributions it is started by the user units (`systemctl --user status pipewire wireplumber`) |
+| No CPU temperature on the bar | The machine exposes no CPU sensor (common in virtual machines); the module hides itself |
+| Power profile has no Performance | The hardware or virtual machine doesn't offer it; power-profiles-daemon only lists supported profiles |
+| No Compress/Extract in Nemo's menu | Install `nemo-fileroller` |
 | Qt apps remain light | Confirm Kvantum and MateriaDark are installed, reopen the app and check its custom theme settings |
 | Settings opens on every login | Disable **Open Settings automatically at login** in Settings → Setup |
 | Incorrect monitor arrangement | Review Setup and `local/monitor.conf` |

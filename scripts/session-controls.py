@@ -275,11 +275,34 @@ def idle_restart():
         atomic(state,json.dumps({'pid':child.pid,'start':process_token(child.pid)}))
 
 
+def power(action):
+    """Power off/reboot/hibernate through logind, and say why when it is refused.
+
+    logind refuses silently from a desktop button when another session is open
+    (e.g. the TTY that ran the installer) and no polkit agent can ask for the
+    password; without this the button just appears dead."""
+    tools=[['loginctl',action]]+([['systemctl',action]] if shutil.which('systemctl') else [])
+    errors=[]
+    for args in tools:
+        if not shutil.which(args[0]):continue
+        result=subprocess.run(args,capture_output=True,text=True,timeout=30)
+        if result.returncode==0:return
+        errors.append((result.stderr or result.stdout).strip())
+    message=errors[-1] if errors else 'loginctl is not installed.'
+    hint=('Another session is open (for example a text console). Close it, or allow the '
+          'password prompt: a polkit agent must be running.') if 'auth' in message.lower() or 'interactive' in message.lower() else ''
+    if shutil.which('notify-send'):
+        command(['notify-send','-u','critical','-a','Victoria','Could not '+{'poweroff':'shut down','reboot':'restart','hibernate':'hibernate'}[action],
+                 (message+('\n'+hint if hint else ''))[:400]],required=False)
+    raise RuntimeError(message)
+
+
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('action',choices=['lock','screen-off','screen-on','suspend','performance','performance-set','performance-status','screen-watch','screen-off-ready','idle-restart','prepare']);action=parser.parse_args().action
+    parser=argparse.ArgumentParser();parser.add_argument('action',choices=['lock','screen-off','screen-on','suspend','performance','performance-set','performance-status','screen-watch','screen-off-ready','idle-restart','prepare','poweroff','reboot','hibernate']);action=parser.parse_args().action
     if action=='lock':lock_screen()
     elif action=='screen-off':screens(False)
     elif action=='screen-on':screens(True)
+    elif action in ('poweroff','reboot','hibernate'):power(action)
     elif action=='suspend':
         suspend_cmd=['loginctl','suspend'] if shutil.which('loginctl') else ['zzz'] if shutil.which('zzz') else None
         if not suspend_cmd:raise RuntimeError('No suspend command found (install elogind/loginctl or zzz).')

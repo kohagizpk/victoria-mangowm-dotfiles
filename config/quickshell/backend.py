@@ -35,8 +35,15 @@ def cached(*args, ttl=15):
     return command_cache[args][1]
 
 
+# Fallbacks when no CPU hwmon driver is loaded (laptops, ARM boards, some VMs).
+ZONES = ('x86_pkg_temp', 'cpu-thermal', 'cpu_thermal', 'soc_thermal', 'acpitz')
+
+
 def find_sensor():
-    """Resolve the CPU temperature file once instead of globbing every sample."""
+    """Resolve the CPU temperature file once instead of globbing every sample.
+
+    Prefers the CPU's own hwmon driver, then thermal zones; None when the machine
+    exposes no temperature at all (typical in VMs), so the bar hides the module."""
     for hwmon in sorted(Path('/sys/class/hwmon').glob('hwmon*')):
         try:
             if (hwmon / 'name').read_text().strip() in SENSORS:
@@ -44,6 +51,20 @@ def find_sensor():
                 if inputs:
                     return inputs[0]
         except OSError:
+            continue
+    zones = {}
+    for zone in Path('/sys/class/thermal').glob('thermal_zone*'):
+        try:
+            zones[(zone / 'type').read_text().strip()] = zone / 'temp'
+        except OSError:
+            continue
+    for kind in ZONES:
+        path = zones.get(kind)
+        try:
+            # Ignore zones that exist but report nothing useful.
+            if path and 0 < int(path.read_text()) < 150000:
+                return path
+        except (OSError, ValueError):
             continue
     return None
 
