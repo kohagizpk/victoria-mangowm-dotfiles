@@ -106,8 +106,9 @@ if start_bar "$target"; then
     log "done $target"
     echo "Bar: $target"
     exit 0
+else
+    code=$?
 fi
-code=$?
 reason=$([[ $code -eq 3 ]] && echo 'the bar exited during startup' || echo "not ready after ${deadline}s")
 say "$target failed: $reason (log: $victoria_runtime/bar.log); restoring $running"
 log "failed $target code=$code"

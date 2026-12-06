@@ -177,8 +177,8 @@ pub fn discover(kind: &'static str, generation: u64, tx: Sender) -> Discovery {
     }
 }
 pub fn connect(kind: &str, d: &Device) -> Result<()> {
-    let conn = system()?;
     if kind == "Bluetooth" {
+        let conn = system()?;
         Proxy::new(&conn, BLUE, d.path.as_str(), "org.bluez.Device1")?
             .call::<_, _, ()>(d.extra.as_str(), &())?;
     } else {
@@ -192,6 +192,36 @@ pub fn connect(kind: &str, d: &Device) -> Result<()> {
     Ok(())
 }
 pub fn profiles() -> Option<(String, Vec<String>)> {
+    dbus_profiles()
+        .filter(|(_, list)| !list.is_empty())
+        .or_else(|| {
+            let out = crate::ephemeral(std::process::Command::new("powerprofilesctl").arg("list"))
+                .env("LC_ALL", "C")
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            parse_profiles(&String::from_utf8_lossy(&out.stdout))
+        })
+}
+fn parse_profiles(text: &str) -> Option<(String, Vec<String>)> {
+    let mut active = None;
+    let mut list = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        let selected = line.starts_with('*');
+        let name = line.trim_start_matches('*').trim().strip_suffix(':');
+        if let Some(name @ ("balanced" | "performance" | "power-saver")) = name {
+            if selected {
+                active = Some(name.to_owned());
+            }
+            list.push(name.to_owned());
+        }
+    }
+    Some((active?, list))
+}
+fn dbus_profiles() -> Option<(String, Vec<String>)> {
     let conn = system().ok()?;
     let p = Proxy::new(&conn, PPD, PP_PATH, PPD).ok()?;
     let active = p.get_property("ActiveProfile").ok()?;
@@ -657,6 +687,24 @@ pub fn rows(m: &Model, r: &mut Rows) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_profiles_read_selection_and_ignore_driver_details() {
+        let result =
+            parse_profiles("  performance:\n    CpuDriver: test\n* balanced:\n  power-saver:\n");
+        assert_eq!(
+            result,
+            Some((
+                "balanced".into(),
+                vec![
+                    "performance".into(),
+                    "balanced".into(),
+                    "power-saver".into()
+                ]
+            ))
+        );
+        assert!(parse_profiles("  balanced:\n").is_none());
+    }
 
     #[test]
     fn bridges_and_ethernet_are_wired() {

@@ -527,11 +527,7 @@ fn on_dbus(app: &mut App, ev: DbusEvent) {
             let _ = session::lock(app);
         }
         DbusEvent::NetName(iface, found) => {
-            let d = &mut app.collectors.data;
-            if d.net.primary().map(|(n, _)| n) == Some(iface) && d.net_name != found {
-                d.net_name = found;
-                app.bar_changed();
-            }
+            collectors::net_name_result(app, iface, found);
         }
         DbusEvent::Reply(r, result) => app.reply_to(r, result),
     }

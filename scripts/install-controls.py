@@ -78,6 +78,8 @@ def install():
         text = re.sub(r'(?m)^(\s*bind\s*=\s*ALT\s*,\s*m\s*,\s*quit\s*(?:,[^\n]*)?)$',
                       r'# \1  # replaced by Super+Shift+M (logout with confirmation)', text)
         for modifiers, key, command in [
+            ('none', 'XF86MonBrightnessUp', '~/.config/mango/scripts/brightness.sh up'),
+            ('none', 'XF86MonBrightnessDown', '~/.config/mango/scripts/brightness.sh down'),
             ('SUPER', 'F1', f'{opener} shortcuts'),
             ('SUPER', 'comma', f'{opener} settings'),
             ('SUPER+SHIFT', 'f', f'{opener} focus'),

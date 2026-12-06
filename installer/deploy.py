@@ -8,6 +8,8 @@ back wholesale: only the files the installer owns there are created, and only
 when missing (or, for monitor.conf, while it is still generated).
 """
 import argparse
+from contextlib import ExitStack
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -17,6 +19,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+
+sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -292,7 +296,10 @@ def _swap_symlink(link, target):
     temporary = link.with_name(f'.{link.name}.{os.getpid()}.tmp')
     temporary.unlink(missing_ok=True)
     os.symlink(target, temporary)
-    os.replace(temporary, link)
+    try:
+        os.replace(temporary, link)
+    finally:
+        temporary.unlink(missing_ok=True)
     _fsync_dir(link.parent)
 
 
@@ -335,6 +342,13 @@ def install_release(binaries, version, lib=None, bin_dir=None):
     running release untouched; returns the build id."""
     lib = Path(lib or rust_lib())
     bin_dir = Path(bin_dir or HOME / '.local/bin')
+    lib.mkdir(parents=True, exist_ok=True)
+    with (lib / '.install.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _install_release(binaries, version, lib, bin_dir)
+
+
+def _install_release(binaries, version, lib, bin_dir):
     releases = lib / 'releases'
     releases.mkdir(parents=True, exist_ok=True)
     ident = build_id(binaries, version)
@@ -364,19 +378,34 @@ def install_release(binaries, version, lib=None, bin_dir=None):
                 raise RuntimeError(f'{name} --version failed: {check.stderr.strip() or check.returncode}')
     current = lib / 'current'
     previous = os.readlink(current) if current.is_symlink() else None
-    if previous and previous != f'releases/{ident}':
-        _swap_symlink(lib / 'previous', previous)
-    _swap_symlink(current, f'releases/{ident}')
     bin_dir.mkdir(parents=True, exist_ok=True)
     relative = os.path.relpath(current / 'bin', bin_dir)
-    for b in binaries:
-        link = bin_dir / b.name
-        if link.exists() and not link.is_symlink():
-            # A copy from `cargo install` or a manual build: keep it aside.
-            aside = lib / 'replaced'
-            aside.mkdir(exist_ok=True)
-            os.replace(link, aside / b.name)
-        _swap_symlink(link, f'{relative}/{b.name}')
+    with ExitStack() as undo:
+        def publish(link, target, manual=False):
+            if link.is_symlink():
+                old = os.readlink(link)
+                if old == target:
+                    return
+                undo.callback(_swap_symlink, link, old)
+            elif link.exists():
+                if not manual or not link.is_file():
+                    raise RuntimeError(f'Unexpected installation destination: {link}')
+                aside = lib / 'replaced' / link.name
+                aside.parent.mkdir(exist_ok=True)
+                if os.path.lexists(aside):
+                    raise RuntimeError(f'Manual binary backup already exists: {aside}')
+                os.replace(link, aside)
+                undo.callback(os.replace, aside, link)
+            else:
+                undo.callback(link.unlink, missing_ok=True)
+            _swap_symlink(link, target)
+
+        for binary in binaries:
+            publish(bin_dir / binary.name, f'{relative}/{binary.name}', manual=True)
+        if previous and previous != f'releases/{ident}':
+            publish(lib / 'previous', previous)
+        publish(current, f'releases/{ident}')
+        undo.pop_all()
     prune_releases(lib)
     return ident
 

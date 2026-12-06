@@ -62,7 +62,11 @@ impl Image {
             rowstride as usize,
             channels as usize,
         );
-        if w > 4096 || h > 4096 || stride < w * ch || data.len() < stride * (h - 1) + w * ch {
+        if w > 4096 || h > 4096 || rowstride <= 0 || stride < w * ch {
+            return None;
+        }
+        let required = stride.checked_mul(h - 1)?.checked_add(w * ch)?;
+        if data.len() < required {
             return None;
         }
         let scale = (w.max(h) as f64 / MAX_IMAGE_SIDE as f64).max(1.0);
@@ -740,6 +744,7 @@ mod tests {
         let data = vec![128u8; 400 * 200 * 4];
         let img = Image::from_hint(400, 200, 1600, true, 8, 4, &data).unwrap();
         assert_eq!((img.width, img.height), (96, 48));
+        assert!(Image::from_hint(2, 2, -1, true, 8, 4, &[0; 16]).is_none());
         assert!(Image::from_hint(10, 10, 5, false, 8, 3, &[0; 10]).is_none());
     }
 }

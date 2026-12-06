@@ -20,7 +20,7 @@ pub enum NetCmd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetName {
     pub iface: String,
-    /// Connection id ("RosaMaria 5G", "Wired connection 1").
+    /// Connection id ("HomeWiFi", "Wired connection 1").
     pub name: String,
     pub wireless: bool,
 }

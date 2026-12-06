@@ -440,7 +440,7 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
         wget unzip
     )
 
-    [[ "${INSTALL_RUST:-0}" -eq 1 ]] && FEDORA_PACKAGES+=(cargo rust libxkbcommon-devel pkgconf-pkg-config)
+    [[ "${INSTALL_RUST:-0}" -eq 1 ]] && FEDORA_PACKAGES+=(cargo rust libxkbcommon-devel pulseaudio-libs-devel pkgconf-pkg-config)
 
     step "Packages (${#FEDORA_PACKAGES[@]})"
     info "${FEDORA_PACKAGES[*]}"

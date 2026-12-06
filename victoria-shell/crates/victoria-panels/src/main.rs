@@ -213,6 +213,7 @@ impl Rows {
     }
 }
 enum Update {
+    Connected(std::result::Result<(), String>),
     Snapshot(Value),
     Event(String, Value),
     Close,
@@ -249,6 +250,7 @@ struct Model {
     avatar: Option<String>,
     art: Option<(String, String)>,
     expanded: Option<&'static str>,
+    connecting: bool,
     discovery: Option<control::Discovery>,
     generation: u64,
     devices: Vec<control::Device>,
@@ -300,6 +302,7 @@ impl Model {
             avatar: None,
             art: None,
             expanded: None,
+            connecting: false,
             discovery: None,
             generation: 0,
             devices: vec![],
@@ -593,6 +596,13 @@ impl Model {
             Update::Image(_, None) => {}
             Update::Profiles(v) => self.profiles = v,
             Update::Status(v) => self.status = v,
+            Update::Connected(result) => {
+                self.connecting = false;
+                match result {
+                    Ok(()) => self.exit = true,
+                    Err(e) => self.error = e,
+                }
+            }
             Update::Failed(e) => self.error = e,
             Update::Rescan(kind) if self.expanded == Some(kind) => {
                 self.discovery.take();
@@ -760,8 +770,14 @@ impl Model {
                 }
             }
             Action::Connect(kind, d) => {
-                control::connect(kind, &d)?;
-                self.exit = true;
+                if !self.connecting {
+                    self.connecting = true;
+                    let tx = self.tx.clone();
+                    thread::spawn(move || {
+                        let result = control::connect(kind, &d).map_err(|e| e.to_string());
+                        let _ = tx.send(Update::Connected(result));
+                    });
+                }
             }
             Action::NextProfile => {
                 if let Some((active, list)) = &mut self.profiles {

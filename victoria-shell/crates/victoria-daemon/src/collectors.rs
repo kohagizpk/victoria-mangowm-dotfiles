@@ -704,6 +704,8 @@ pub struct Collectors {
     /// interval (ms) → (timer, resources sampled by it)
     timers: HashMap<u64, (RegistrationToken, Vec<Resource>)>,
     netlink: Option<RegistrationToken>,
+    net_retry: Option<RegistrationToken>,
+    net_failures: u32,
     uevent: Option<RegistrationToken>,
     clock: Option<RegistrationToken>,
     weather_timer: Option<RegistrationToken>,
@@ -933,6 +935,10 @@ fn stop(app: &mut App, r: Resource) {
             if let Some(t) = app.collectors.netlink.take() {
                 handle.remove(t);
             }
+            if let Some(t) = app.collectors.net_retry.take() {
+                handle.remove(t);
+            }
+            app.collectors.net_failures = 0;
             app.collectors.data.net = NetState::default();
             app.collectors.data.net_prev = None;
             app.collectors.data.net_rates = None;
@@ -1031,6 +1037,10 @@ fn lookup_net_name(app: &mut App) {
     if primary == d.net_asked {
         return;
     }
+    if let Some(t) = app.collectors.net_retry.take() {
+        app.handle.remove(t);
+        app.collectors.net_failures = 0;
+    }
     d.net_asked = primary.clone();
     match primary {
         Some((iface, _)) => {
@@ -1041,6 +1051,35 @@ fn lookup_net_name(app: &mut App) {
                 .send(crate::DbusCmd::Net(crate::nm::NetCmd::Lookup(iface)));
         }
         None => d.net_name = None,
+    }
+}
+
+pub fn net_name_result(app: &mut App, iface: String, found: Option<crate::nm::NetName>) {
+    let d = &mut app.collectors.data;
+    if d.net.primary().map(|(n, _)| n) != Some(iface) {
+        return;
+    }
+    if found.is_none() && app.collectors.net_retry.is_none() {
+        let delay = Duration::from_secs(2 << app.collectors.net_failures.min(5));
+        app.collectors.net_failures = app.collectors.net_failures.saturating_add(1);
+        app.collectors.net_retry = app
+            .handle
+            .insert_source(Timer::from_duration(delay), |_, _, app| {
+                app.collectors.net_retry = None;
+                app.collectors.data.net_asked = None;
+                lookup_net_name(app);
+                TimeoutAction::Drop
+            })
+            .ok();
+    } else if found.is_some() {
+        app.collectors.net_failures = 0;
+        if let Some(t) = app.collectors.net_retry.take() {
+            app.handle.remove(t);
+        }
+    }
+    if d.net_name != found {
+        d.net_name = found;
+        app.bar_changed();
     }
 }
 

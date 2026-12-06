@@ -212,6 +212,23 @@ done
         self.assertEqual(os.readlink(lib / 'current'), before)
         self.assertTrue((self.home / '.local/bin/victoria-daemon').resolve().is_file())
 
+    def test_rust_link_failure_preserves_version_and_manual_binary(self):
+        self.deploy_rust(self.fake_workspace('good'))
+        current = self.home / '.local/lib/victoria/current'
+        before = os.readlink(current)
+        bin_dir = self.home / '.local/bin'
+        manual = bin_dir / 'victoria-ctl'
+        manual.unlink()
+        manual.write_text('manual')
+        blocked = bin_dir / 'victoria-settings'
+        blocked.unlink()
+        blocked.mkdir()
+        result = self.deploy_rust(self.fake_workspace('next'), check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(os.readlink(current), before)
+        self.assertEqual(manual.read_text(), 'manual')
+        self.assertTrue(blocked.is_dir())
+
     def test_rust_without_cargo_fails_cleanly(self):
         ws = self.fake_workspace()
         (self.bin / 'cargo').unlink()

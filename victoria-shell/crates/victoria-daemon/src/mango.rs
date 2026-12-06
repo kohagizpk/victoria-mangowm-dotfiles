@@ -192,18 +192,14 @@ impl MangoCache {
 /// argv for a tag click, as the Quickshell bar does it.
 pub fn tag_commands(output: &str, index: u8, toggle: bool) -> Vec<Vec<String>> {
     if toggle {
-        vec![
-            vec![
-                "mmsg".into(),
-                "dispatch".into(),
-                format!("focusmon,{output}"),
-            ],
-            vec![
-                "mmsg".into(),
-                "dispatch".into(),
-                format!("toggleview,{index}"),
-            ],
-        ]
+        vec![vec![
+            "sh".into(),
+            "-c".into(),
+            r#"mmsg dispatch "$1" && exec mmsg dispatch "$2""#.into(),
+            "victoria-tag".into(),
+            format!("focusmon,{output}"),
+            format!("toggleview,{index}"),
+        ]]
     } else {
         vec![vec![
             "mmsg".into(),
@@ -444,8 +440,8 @@ mod tests {
             vec![vec!["mmsg", "dispatch", "viewcrossmon,2,DP-3"]]
         );
         assert_eq!(
-            tag_commands("DP-1", 4, true)[1],
-            vec!["mmsg", "dispatch", "toggleview,4"]
+            &tag_commands("DP-1", 4, true)[0][4..],
+            ["focusmon,DP-1", "toggleview,4"]
         );
     }
 

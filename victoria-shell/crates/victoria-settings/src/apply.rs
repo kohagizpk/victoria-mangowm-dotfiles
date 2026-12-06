@@ -576,6 +576,7 @@ pub struct Members {
 pub struct Committed {
     pub name: String,
     pub previous: Option<String>,
+    migrated_custom: Option<(String, String)>,
 }
 
 struct Staging(Option<PathBuf>);
@@ -588,7 +589,7 @@ impl Drop for Staging {
 }
 
 /// Build, validate and publish one generation. `validate` runs Mango.
-pub fn commit_generation(
+fn commit_generation(
     root: &Path,
     settings: &Settings,
     members: &Members,
@@ -597,14 +598,14 @@ pub fn commit_generation(
     let e = |e: io::Error| e.to_string();
     let local = root.join("local");
     let generations = local.join("generations");
-    let _lock = FileLock::exclusive(&local.join(".generation.lock")).map_err(e)?;
+
     let staging = generations.join(format!(".staging-{}", std::process::id()));
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir(&staging).map_err(e)?;
     let guard = Staging(Some(staging.clone()));
     fs::set_permissions(&staging, fs::Permissions::from_mode(0o755)).map_err(e)?;
     let previous = link_target(&local.join("current")).filter(|t| local.join(t).is_dir());
-    let mut after_commit: Vec<(PathBuf, String)> = Vec::new();
+    let mut migrated_custom = None;
     match &previous {
         Some(t) => copy_tree(&local.join(t), &staging).map_err(e)?,
         None => {
@@ -627,7 +628,7 @@ pub fn commit_generation(
                         format!("{APPEARANCE_HEADER}{block}"),
                     )
                     .map_err(e)?;
-                    after_commit.push((custom, format!("{}\n", rest.trim_end_matches('\n'))));
+                    migrated_custom = Some((text, format!("{}\n", rest.trim_end_matches('\n'))));
                 }
             }
         }
@@ -663,24 +664,51 @@ pub fn commit_generation(
     let name = format!("r{revision:06}");
     let fin = generations.join(&name);
     fs::rename(&staging, &fin).map_err(e)?;
-    std::mem::forget(guard);
+    drop(guard);
     fsync_dir(&generations).map_err(e)?;
     if let Some(p) = &previous {
         swap_symlink(&local, "previous", Path::new(p)).map_err(e)?;
     }
-    set_current(&local, &format!("generations/{name}")).map_err(e)?;
-    fsync_dir(&local).map_err(e)?;
-    for (path, text) in after_commit {
-        write_atomic(&path, text.as_bytes(), 0o644).map_err(e)?;
+    let committed = Committed {
+        name,
+        previous,
+        migrated_custom,
+    };
+    let target = format!("generations/{}", committed.name);
+    let publish = || -> io::Result<()> {
+        set_current(&local, &target)?;
+        fsync_dir(&local)?;
+        if let Some((_, rest)) = &committed.migrated_custom {
+            write_atomic(&local.join("custom.conf"), rest.as_bytes(), 0o644)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = publish() {
+        if link_target(&local.join("current")).as_deref() == Some(&target) {
+            rollback(root, &committed)
+                .map_err(|undo| format!("{error}; rollback failed: {undo}"))?;
+        }
+        return Err(error.to_string());
     }
     prune(&local);
-    Ok(Committed { name, previous })
+    Ok(committed)
 }
 
-/// Move `current` back after a failure (under the generation lock).
-pub fn rollback(root: &Path, c: &Committed) -> io::Result<()> {
+/// The caller holds the generation lock through publication and rollback.
+fn rollback(root: &Path, c: &Committed) -> io::Result<()> {
     let local = root.join("local");
-    let _lock = FileLock::exclusive(&local.join(".generation.lock"))?;
+    if link_target(&local.join("current")) != Some(format!("generations/{}", c.name)) {
+        return Err(io::Error::other("another generation is now active"));
+    }
+    if let Some((original, rest)) = &c.migrated_custom {
+        let custom = local.join("custom.conf");
+        let current = fs::read_to_string(&custom)?;
+        if &current == rest {
+            write_atomic(&custom, original.as_bytes(), 0o644)?;
+        } else if &current != original {
+            return Err(io::Error::other("custom.conf changed during migration"));
+        }
+    }
     match &c.previous {
         Some(p) => {
             set_current(&local, p)?;
@@ -688,6 +716,10 @@ pub fn rollback(root: &Path, c: &Committed) -> io::Result<()> {
         }
         None => {
             fs::remove_file(local.join("current"))?;
+            match fs::remove_file(local.join("current.revision")) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
             fsync_dir(&local)
         }
     }
@@ -828,7 +860,12 @@ pub fn apply(base: &Draft, draft: &Draft, revision: u64) -> Result<Done, Failure
     let apps_changed = base.apps != draft.apps;
     let mut notes = Vec::new();
     let root = authorized_root().map_err(|e| Failure::Other(e.to_string()))?;
-    let committed = if foreign || keyboard_changed || apps_changed {
+    let needs_generation = foreign || keyboard_changed || apps_changed;
+    let generation_lock = needs_generation
+        .then(|| FileLock::exclusive(&root.join("local/.generation.lock")))
+        .transpose()
+        .map_err(|e| Failure::Other(e.to_string()))?;
+    let committed = if needs_generation {
         let members = Members {
             appearance: appearance_changed.then(|| {
                 appearance_conf(
@@ -843,10 +880,35 @@ pub fn apply(base: &Draft, draft: &Draft, revision: u64) -> Result<Done, Failure
     } else {
         None
     };
-    let undo = |c: &Option<Committed>| {
-        if let Some(c) = c {
-            let _ = rollback(&root, c);
+    let restore = || -> Result<(), Failure> {
+        if let Some(c) = &committed {
+            rollback(&root, c).map_err(|e| {
+                Failure::Other(format!("Could not restore the previous generation: {e}"))
+            })?;
+            if !reload_compositor() {
+                return Err(Failure::Other(
+                    "Previous files restored, but Mango refused to reload them.".into(),
+                ));
+            }
         }
+        Ok(())
+    };
+    // Let Mango accept the generation before persisting either JSON document.
+    if committed.is_some() && !reload_compositor() {
+        restore()?;
+        return Err(Failure::Other(
+            "Mango refused the new configuration. The previous configuration was restored.".into(),
+        ));
+    }
+    // config.apply acquires this same lock inside the daemon.
+    drop(generation_lock);
+    let undo = || -> Result<(), Failure> {
+        if committed.is_some() {
+            let _lock = FileLock::exclusive(&root.join("local/.generation.lock"))
+                .map_err(|e| Failure::Other(e.to_string()))?;
+            restore()?;
+        }
+        Ok(())
     };
     let mut new_revision = revision;
     if settings_changed || quick_changed {
@@ -863,7 +925,7 @@ pub fn apply(base: &Draft, draft: &Draft, revision: u64) -> Result<Done, Failure
         match rpc.call("config.apply", args) {
             Ok(v) => new_revision = v["revision"].as_u64().unwrap_or(revision + 1),
             Err(ClientError::Remote(b)) => {
-                undo(&committed);
+                undo()?;
                 return Err(match b.code {
                     ErrorCode::Conflict => {
                         let fresh = rpc
@@ -877,32 +939,12 @@ pub fn apply(base: &Draft, draft: &Draft, revision: u64) -> Result<Done, Failure
                 });
             }
             Err(e) => {
-                undo(&committed);
+                undo()?;
                 return Err(Failure::Other(e.to_string()));
             }
         }
     }
     if let Some(c) = &committed {
-        if !reload_compositor() {
-            undo(&committed);
-            reload_compositor();
-            // Put settings.json back to the base so it matches the files.
-            if settings_changed {
-                let mut args = json!({"base_revision": new_revision, "settings": s_old});
-                if let Some(p) = c
-                    .previous
-                    .as_ref()
-                    .and_then(|p| p.strip_prefix("generations/"))
-                {
-                    args["generation"] = json!(p);
-                }
-                let _ = rpc.call("config.apply", args);
-            }
-            return Err(Failure::Other(
-                "Mango refused to reload the new configuration; the previous generation was restored."
-                    .into(),
-            ));
-        }
         notes.push(format!("Generation {} is active", c.name));
     }
     if base.profile != draft.profile {
@@ -980,7 +1022,7 @@ pub fn migrate_files(out: &mut dyn Write) -> Result<bool, String> {
     let e = |e: io::Error| e.to_string();
     let root = authorized_root().map_err(e)?;
     let local = root.join("local");
-    let _lock = FileLock::exclusive(&local.join(".generation.lock")).map_err(e)?;
+
     let settings_path = local.join("settings.json");
     if fs::symlink_metadata(&settings_path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err("local/settings.json is a managed generation link; nothing migrated".into());
@@ -1213,11 +1255,17 @@ mod tests {
             fs::read_to_string(local.join("current.revision")).unwrap(),
             "generations/r000002\n"
         );
+        assert!(rollback(&dir, &first).is_err());
         rollback(&dir, &second).unwrap();
         assert_eq!(
             fs::read_link(local.join("current")).unwrap(),
             Path::new("generations/r000001")
         );
+        rollback(&dir, &first).unwrap();
+        assert!(fs::read_to_string(local.join("custom.conf"))
+            .unwrap()
+            .contains("border_px=5"));
+        assert!(!local.join("current.revision").exists());
         let leftovers = fs::read_dir(local.join("generations"))
             .unwrap()
             .flatten()

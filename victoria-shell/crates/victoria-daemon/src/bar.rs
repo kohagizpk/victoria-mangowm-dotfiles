@@ -1793,7 +1793,7 @@ mod tests {
     fn wired_network_never_shows_an_ssid() {
         let wifi = crate::nm::NetName {
             iface: "wlan0".into(),
-            name: "RosaMaria 5G".into(),
+            name: "HomeWiFi".into(),
             wireless: true,
         };
         assert_eq!(
@@ -1802,7 +1802,7 @@ mod tests {
         );
         assert_eq!(
             network_label(true, Some(&wifi), "wlan0"),
-            ("\u{f0928}", "RosaMaria 5G".into())
+            ("\u{f0928}", "HomeWiFi".into())
         );
         assert_eq!(network_label(true, None, "wlan0").1, "wlan0");
     }

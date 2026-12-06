@@ -403,10 +403,16 @@ def mock_session(bin_dir,env,root,key,command):
         thread=threading.Thread(target=server.serve_forever,daemon=True)
         thread.start()
         try:
-            with subprocess.Popen([bin_dir/"victoria-panels","calendar"],env=dict(env,VICTORIA_SOCKET=path)) as proc:
+            monitors = json.loads(command(["mmsg", "get", "all-monitors"]).stdout)["monitors"]
+            active = next(m["name"] for m in monitors if m["active"])
+            with subprocess.Popen([bin_dir/"victoria-panels", "calendar", "--output", active],
+                                  env=dict(env, VICTORIA_SOCKET=path)) as proc:
                 try:
                     assert acquired.wait(3)
-                    command([key,"-k","Escape"])
+                    frames = Path(env["VICTORIA_PANEL_TRACE"])
+                    until(lambda: frames.exists() and f"{proc.pid} presented " in frames.read_text(),
+                          "calendar ready for keyboard input")
+                    command([key,"-s","40","-k","Escape"])
                     assert proc.wait(timeout=3)==0
                     assert released.wait(3) and not leases
                 finally:
