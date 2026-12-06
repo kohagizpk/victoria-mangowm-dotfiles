@@ -246,11 +246,31 @@ def refresh_bar_config():
         atomic(p, content)
 
 
+def bar_backend():
+    try:
+        value = (MANGO / 'local/bar-backend').read_text().strip()
+    except OSError:
+        value = ''
+    return value if value in ('rust', 'quickshell', 'waybar') else 'quickshell'
+
+
+def swaync_running():
+    """Talk to swaync only while it runs: any swaync-client call D-Bus-activates it, and a
+    stray swaync takes org.freedesktop.Notifications from the Rust or Quickshell bar."""
+    if not shutil.which('pgrep'):
+        return False
+    return subprocess.run(['pgrep', '-u', str(os.getuid()), '-x', 'swaync'],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
 def reload_ui():
     refresh_bar_config()
     if not os.environ.get('WAYLAND_DISPLAY'):
         return
-    for args in (['pkill', '-USR2', '-u', str(os.getuid()), '-x', 'waybar'], ['swaync-client', '-sw', '-rs']):
+    calls = [['pkill', '-USR2', '-u', str(os.getuid()), '-x', 'waybar']]
+    if swaync_running():
+        calls.append(['swaync-client', '-sw', '-rs'])
+    for args in calls:
         if shutil.which(args[0]):
             try:
                 command(args, timeout=4, required=False)
@@ -324,7 +344,7 @@ def save_appearance(values):
             for args in (['gsettings','set','org.gnome.desktop.interface','cursor-size',str(v['cursor_size'])],['gsettings','set','org.gnome.desktop.interface','cursor-theme',cursor_theme],['dbus-update-activation-environment','XCURSOR_SIZE='+str(v['cursor_size']),'XCURSOR_THEME='+cursor_theme]):
                 if shutil.which(args[0]):command(args,required=False)
         reload_ui()
-        if os.environ.get('WAYLAND_DISPLAY') and shutil.which('swaync-client'):
+        if os.environ.get('WAYLAND_DISPLAY') and shutil.which('swaync-client') and swaync_running():
             try:
                 command(['swaync-client', '-sw', '-R'], timeout=4, required=False)
             except (OSError, subprocess.TimeoutExpired):
@@ -400,7 +420,13 @@ def _quickshell(*args):
 
 
 def dnd_get():
-    """Do-not-disturb from whichever daemon owns notifications (Quickshell bar or swaync)."""
+    """Do-not-disturb from whichever daemon owns notifications (Rust or Quickshell bar, or swaync)."""
+    if bar_backend() == 'rust' and shutil.which('victoria-ctl'):
+        result = command(['victoria-ctl', 'get', 'quick'], timeout=5, required=False)
+        try:
+            return bool(json.loads(result.stdout)['quick']['dnd'])
+        except (ValueError, KeyError, TypeError):
+            raise RuntimeError('Could not read notification state. Focus mode was not changed.')
     if shutil.which('quickshell'):
         result = _quickshell('dndStatus')
         if result.returncode == 0 and result.stdout.strip() in ('true', 'false'):
@@ -412,6 +438,9 @@ def dnd_get():
 
 
 def dnd_set(on):
+    if bar_backend() == 'rust' and shutil.which('victoria-ctl'):
+        command(['victoria-ctl', 'quick', 'set', 'dnd', 'true' if on else 'false'], timeout=5)
+        return
     if shutil.which('quickshell') and _quickshell('dnd', 'true' if on else 'false').returncode == 0:
         return
     command(['swaync-client', '-sw', '-dn' if on else '-df'])

@@ -84,6 +84,24 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual([call[-2:] for call in ipc if call[-2] == 'dnd'], [['dnd', 'true'], ['dnd', 'true']])
         self.assertFalse(any('swaync-client' in call for call in calls))
 
+    def test_focus_uses_the_rust_daemon_and_never_starts_swaync(self):
+        # A swaync-client call would D-Bus-activate swaync and take the notification name.
+        self.local.mkdir(parents=True, exist_ok=True)
+        (self.local / 'bar-backend').write_text('rust\n')
+        calls = []
+        def command(args, **kwargs):
+            calls.append(args)
+            out = '{"quick": {"dnd": true}}' if args[:3] == ['victoria-ctl', 'get', 'quick'] else ''
+            return subprocess.CompletedProcess(args, 0, stdout=out, stderr='')
+        with patch.object(settings, 'command', side_effect=command), patch.object(settings, 'refresh_bar_config'), \
+                patch.object(settings, 'swaync_running', return_value=False), \
+                patch.object(settings.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name):
+            self.assertTrue(settings.focus())
+            self.assertFalse(settings.focus())
+        sets = [call[-1] for call in calls if call[:4] == ['victoria-ctl', 'quick', 'set', 'dnd']]
+        self.assertEqual(sets, ['true', 'true'])
+        self.assertFalse(any(call[0] == 'swaync-client' for call in calls))
+
     def test_jsonc_comments_and_focus_filter_do_not_touch_actions(self):
         text = '''{ // personal bar
           "modules-right": ["cpu", "clock", "battery",],

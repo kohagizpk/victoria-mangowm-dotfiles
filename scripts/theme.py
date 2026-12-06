@@ -376,8 +376,12 @@ def apply(image=None, install=False):
                                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
             except (OSError, subprocess.TimeoutExpired):
                 pass
-        # SwayNC imports Waybar's palette; refresh it after each successful render.
-        if shutil.which('swaync-client') and os.environ.get('WAYLAND_DISPLAY'):
+        # SwayNC imports Waybar's palette; refresh it after each successful render. Only
+        # while it runs: swaync-client would D-Bus-activate a swaync that then takes the
+        # notification name from the Rust or Quickshell bar.
+        if shutil.which('swaync-client') and os.environ.get('WAYLAND_DISPLAY') and shutil.which('pgrep') and \
+                subprocess.run(['pgrep', '-u', str(os.getuid()), '-x', 'swaync'],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
             try:
                 subprocess.run(['swaync-client', '-sw', '-rs'], check=False,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)

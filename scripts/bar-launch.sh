@@ -44,16 +44,12 @@ exec 8>&-
 
 case "$backend" in
     rust)
+        # The daemon serves notifications and the OSD: free the D-Bus name it needs.
+        victoria_free_notifications
         exec victoria-daemon ;;
     quickshell)
         # Quickshell serves notifications and the OSD: free the D-Bus name it needs.
-        victoria_stop_role notifications
-        victoria_stop_role osd
-        victoria_stop_matching '^(swaync|dunst|mako|swayosd-server)( |$)'
-        for _ in {1..20}; do
-            busctl --user status org.freedesktop.Notifications >/dev/null 2>&1 || break
-            sleep 0.1
-        done
+        victoria_free_notifications
         # Quickshell binds PipeWire once at startup; wait (max 10 s) for its socket
         # at login so volume and microphone never start as "-".
         runtime="${XDG_RUNTIME_DIR:-/run/user/$victoria_uid}"

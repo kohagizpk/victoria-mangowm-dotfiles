@@ -70,8 +70,7 @@ handoff() { # entering backend
     case "$1" in
         quickshell|rust)
             # They own org.freedesktop.Notifications and the OSD themselves.
-            victoria_stop_role notifications
-            victoria_stop_role osd ;;
+            victoria_free_notifications ;;
     esac
     if [[ "$1" == rust ]]; then
         # The daemon takes over PiP before the event stream is released.

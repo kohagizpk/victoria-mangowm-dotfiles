@@ -93,6 +93,27 @@ victoria_stop_matching() { # ERE
     done
 }
 
+# Free org.freedesktop.Notifications and the OSD for a bar that serves them itself
+# (Rust or Quickshell). Besides the recorded daemons this stops ones nobody recorded,
+# e.g. a swaync that D-Bus activation started from /usr/bin.
+victoria_free_notifications() {
+    local pid comm start
+    victoria_stop_role notifications
+    victoria_stop_role osd
+    victoria_stop_matching '^([^ ]*/)?(swaync|dunst|mako|swayosd-server)( |$)'
+    for _ in {1..20}; do
+        pid="$(busctl --user status org.freedesktop.Notifications 2>/dev/null | sed -n 's/^PID=//p')"
+        [[ -n "$pid" ]] || return 0
+        comm="$(cat "/proc/$pid/comm" 2>/dev/null)"
+        case "$comm" in
+            swaync|dunst|mako)
+                start="$(victoria_starttime "$pid")" && victoria_stop_pid "$pid" "$start" ;;
+            *) return 0 ;; # a bar (or something else we do not own) holds the name
+        esac
+        sleep 0.1
+    done
+}
+
 victoria_backend() {
     local value
     value="$(cat "$victoria_root/local/bar-backend" 2>/dev/null)"

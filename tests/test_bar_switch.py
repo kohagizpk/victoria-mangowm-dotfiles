@@ -137,6 +137,18 @@ class BarSwitchTests(unittest.TestCase):
         journal = (self.home / 'state/victoria/bar-switch.journal').read_text()
         self.assertIn('done waybar', journal)
 
+    def test_unrecorded_swaync_from_dbus_activation_is_stopped(self):
+        # D-Bus activation starts /usr/bin/swaync: nobody records it, and a full path
+        # must still match. It would keep org.freedesktop.Notifications from the bar.
+        stray = self.home / 'usr/bin'; stray.mkdir(parents=True)
+        binary = stray / 'swaync'
+        binary.write_bytes(Path('/usr/bin/sleep').read_bytes()); binary.chmod(0o755)
+        process = subprocess.Popen([str(binary), '300'], env=self.env)
+        self.addCleanup(process.kill)
+        result = self.switch('quickshell')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNotNone(process.poll(), 'the stray swaync is still running')
+
     def test_same_healthy_target_is_a_noop(self):
         self.assertEqual(self.switch('quickshell').returncode, 0)
         before = self.alive('qs-pids')
