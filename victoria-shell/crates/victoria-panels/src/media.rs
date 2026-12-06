@@ -6,6 +6,53 @@ use std::{
     path::PathBuf,
     process::{Command, Stdio},
 };
+/// Icon key of the player: its `DesktopEntry`, else its identity or bus
+/// name ("org.mpris.MediaPlayer2.spotify" → "spotify").
+pub fn player_icon(p: &Value) -> Option<String> {
+    let entry = p["desktop_entry"].as_str().unwrap_or("").trim();
+    let entry = entry.strip_suffix(".desktop").unwrap_or(entry);
+    let name = if !entry.is_empty() {
+        entry.to_owned()
+    } else {
+        let bus = p["bus"].as_str().unwrap_or("");
+        let short = bus
+            .strip_prefix("org.mpris.MediaPlayer2.")
+            .unwrap_or(bus)
+            .split('.')
+            .next()
+            .unwrap_or("");
+        let id = p["identity"].as_str().unwrap_or("");
+        if short.is_empty() { id } else { short }.to_lowercase()
+    };
+    crate::icons::clean(&name).map(|n| crate::icons::key(&n))
+}
+/// `file:///path%20with%20spaces` → `/path with spaces`.
+pub fn file_url_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !rest.starts_with('/') {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    use std::os::unix::ffi::OsStringExt;
+    let path = PathBuf::from(std::ffi::OsString::from_vec(out));
+    (!path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir))
+    .then_some(path)
+}
 pub fn player(m: &Model) -> Option<&Value> {
     if !m.media_enabled() {
         return None;
@@ -43,8 +90,10 @@ pub fn rows(m: &Model, r: &mut Rows, mini: bool) {
     };
     let toggle = if playing { "\u{f03e4}" } else { "\u{f040a}" };
     if mini {
+        let mut info = Cell::label(title).kind(Kind::Media(artist));
+        info.image = player_icon(p);
         r.push(vec![
-            Cell::label(title).kind(Kind::Media(artist)),
+            info,
             btn("\u{f04ae}", "previous", false),
             btn(toggle, "play-pause", true),
             btn("\u{f04ad}", "next", false),
@@ -73,6 +122,19 @@ pub fn rows(m: &Model, r: &mut Rows, mini: bool) {
                 .collect(),
         );
     }
+    // Which app is playing: its icon, name and state.
+    let mut head = Cell::label(
+        p["identity"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Media player"),
+    )
+    .kind(Kind::Item {
+        icon: "\u{f075a}".into(),
+        sub: p["status"].as_str().unwrap_or("").into(),
+    });
+    head.image = player_icon(p);
+    r.push(vec![head]);
     let mut cover = Cell::label("").kind(Kind::Cover);
     cover.image = m
         .art
@@ -170,10 +232,10 @@ pub fn artwork(url: &str) -> io::Result<image::DynamicImage> {
             url,
         ]);
         c
-    } else if url.starts_with("file:///") {
-        let mut c = Command::new("gio");
-        c.args(["cat", url]);
-        c
+    } else if url.starts_with("file://") {
+        // Read local covers directly: no `gio` process.
+        let path = file_url_path(url).ok_or_else(|| io::Error::other("bad file URL"))?;
+        return crate::clipboard::load_image(&path, 240);
     } else {
         return crate::clipboard::load_image(&PathBuf::from(url), 240);
     };
@@ -188,4 +250,32 @@ pub fn artwork(url: &str) -> io::Result<image::DynamicImage> {
         return Err(io::Error::other("artwork unavailable"));
     }
     crate::clipboard::image_bytes(&bytes, 240)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_urls_are_percent_decoded() {
+        assert_eq!(
+            file_url_path("file:///home/u/Music/A%20B/cover%C3%A9.jpg").unwrap(),
+            PathBuf::from("/home/u/Music/A B/coveré.jpg")
+        );
+        assert_eq!(
+            file_url_path("file://localhost/tmp/x.png").unwrap(),
+            PathBuf::from("/tmp/x.png")
+        );
+        assert!(file_url_path("file:///tmp/../etc/passwd").is_none());
+        assert!(file_url_path("file:///bad%zz").is_none());
+        assert!(file_url_path("https://x").is_none());
+    }
+
+    #[test]
+    fn player_icon_from_desktop_entry_or_bus() {
+        let p = json!({"desktop_entry":"spotify","bus":"org.mpris.MediaPlayer2.spotify"});
+        assert_eq!(player_icon(&p).as_deref(), Some("icon:spotify"));
+        let p = json!({"desktop_entry":"","bus":"org.mpris.MediaPlayer2.firefox.instance_1_42","identity":"Mozilla Firefox"});
+        assert_eq!(player_icon(&p).as_deref(), Some("icon:firefox"));
+    }
 }

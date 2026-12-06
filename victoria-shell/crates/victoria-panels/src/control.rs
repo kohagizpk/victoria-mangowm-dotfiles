@@ -207,10 +207,82 @@ pub fn profiles() -> Option<(String, Vec<String>)> {
             .collect(),
     ))
 }
+/// Switch the power profile: D-Bus first, then `powerprofilesctl` (which
+/// also reports polkit refusals in words).
 pub fn profile(value: &str) -> Result<()> {
-    let conn = system()?;
-    Proxy::new(&conn, PPD, PP_PATH, PPD)?.set_property("ActiveProfile", value)?;
-    Ok(())
+    let dbus = system().and_then(|conn| {
+        Proxy::new(&conn, PPD, PP_PATH, PPD)?
+            .set_property("ActiveProfile", value)
+            .map_err(zbus::Error::from)
+    });
+    let Err(e) = dbus else { return Ok(()) };
+    fallback(&["powerprofilesctl", "set", value])
+        .map_err(|f| format!("Could not switch to {value}: {f} (D-Bus: {e})").into())
+}
+/// Run a command-line fallback; its stderr becomes the error.
+fn fallback(args: &[&str]) -> std::result::Result<(), String> {
+    let out = crate::ephemeral(std::process::Command::new(args[0]).args(&args[1..]))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("{} unavailable ({e})", args[0]))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let msg = String::from_utf8_lossy(&out.stderr);
+    let msg = msg.trim();
+    Err(if msg.is_empty() {
+        format!("{} failed", args[0])
+    } else {
+        msg.lines().last().unwrap_or(msg).to_owned()
+    })
+}
+/// Power every Bluetooth adapter on or off (D-Bus, then `bluetoothctl`).
+pub fn set_bluetooth_powered(on: bool) -> Result<()> {
+    let dbus = (|| -> Result<()> {
+        let conn = system()?;
+        let mut any = false;
+        for (path, ifaces) in objects(&conn)? {
+            if ifaces.keys().any(|k| k.as_str() == "org.bluez.Adapter1") {
+                Proxy::new(&conn, BLUE, path, "org.bluez.Adapter1")?
+                    .set_property("Powered", on)
+                    .map_err(zbus::Error::from)?;
+                any = true;
+            }
+        }
+        if any {
+            Ok(())
+        } else {
+            Err("No Bluetooth adapter".into())
+        }
+    })();
+    let Err(e) = dbus else { return Ok(()) };
+    fallback(&["bluetoothctl", "power", if on { "on" } else { "off" }])
+        .map_err(|f| format!("Bluetooth: {e}; {f}").into())
+}
+/// NetworkManager's Wi-Fi radio switch (D-Bus, then `nmcli`).
+pub fn set_wifi_enabled(on: bool) -> Result<()> {
+    let dbus = system().and_then(|conn| {
+        Proxy::new(&conn, NM, ROOT, NM)?
+            .set_property("WirelessEnabled", on)
+            .map_err(zbus::Error::from)
+    });
+    let Err(e) = dbus else { return Ok(()) };
+    fallback(&["nmcli", "radio", "wifi", if on { "on" } else { "off" }])
+        .map_err(|f| format!("Wi-Fi: {e}; {f}").into())
+}
+/// The name shown in the header: Settings → Profile, else the login name.
+pub fn display_name(stored: Option<&str>, user: Option<String>) -> String {
+    stored
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+        .and_then(|v| v["name"].as_str().map(|s| s.trim().to_owned()))
+        .filter(|s| !s.is_empty())
+        .or(user.filter(|u| !u.is_empty()))
+        .unwrap_or_else(|| "Victoria".into())
+}
+fn profile_name() -> String {
+    let stored =
+        std::fs::read_to_string(victoria_common::paths::state_dir().join("profile.json")).ok();
+    display_name(stored.as_deref(), std::env::var("USER").ok())
 }
 /// What the Control Center tiles show besides the daemon's quick state.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -219,6 +291,8 @@ pub struct Status {
     pub network: Option<(String, bool)>,
     /// Some(powered) when a Bluetooth adapter exists.
     pub bluetooth: Option<bool>,
+    /// NetworkManager's Wi-Fi radio switch, when NetworkManager answers.
+    pub wifi: Option<bool>,
     pub performance: bool,
     pub focus: bool,
 }
@@ -237,7 +311,18 @@ fn primary_connection(conn: &Connection) -> Option<(String, bool)> {
     .ok()?;
     let id: String = p.get_property("Id").ok()?;
     let kind: String = p.get_property("Type").unwrap_or_default();
-    Some((id, kind.contains("wireless")))
+    Some((id, is_wireless_kind(&kind)))
+}
+/// Only Wi-Fi connections are wireless: ethernet, bridges (e.g. `br0` over
+/// `eth0` for libvirt), bonds and VLANs are wired.
+pub fn is_wireless_kind(kind: &str) -> bool {
+    kind.contains("wireless") || kind == "wifi"
+}
+fn wifi_enabled(conn: &Connection) -> Option<bool> {
+    Proxy::new(conn, NM, ROOT, NM)
+        .ok()?
+        .get_property("WirelessEnabled")
+        .ok()
 }
 fn bluetooth_powered(conn: &Connection) -> Option<bool> {
     let mut found = None;
@@ -271,6 +356,7 @@ pub fn status() -> Status {
     Status {
         network: conn.as_ref().and_then(primary_connection),
         bluetooth: conn.as_ref().and_then(bluetooth_powered),
+        wifi: conn.as_ref().and_then(wifi_enabled),
         performance,
         focus: state_file("focus.json").exists(),
     }
@@ -285,6 +371,17 @@ fn capitalize(s: &str) -> String {
 fn on_off(v: bool) -> String {
     if v { "On" } else { "Off" }.into()
 }
+/// Icon, subtitle and "on" of the Wi-Fi tile.
+pub fn wifi_tile(st: &Status) -> (&'static str, String, bool) {
+    let radio = st.wifi.unwrap_or(true);
+    let radio_text = if radio { "Wi-Fi on" } else { "Wi-Fi off" };
+    match &st.network {
+        Some((_, false)) => ("\u{f0200}", format!("Wired · {radio_text}"), radio),
+        _ if !radio => ("\u{f05aa}", "Off".into(), false),
+        Some((name, true)) => ("\u{f05a9}", name.clone(), true),
+        None => ("\u{f05a9}", "Not connected".into(), true),
+    }
+}
 fn tile(title: &str, icon: &str, sub: String, action: Action, on: bool) -> Cell {
     Cell::button(title, action)
         .kind(Kind::Tile {
@@ -296,7 +393,7 @@ fn tile(title: &str, icon: &str, sub: String, action: Action, on: bool) -> Cell 
 }
 pub fn rows(m: &Model, r: &mut Rows) {
     let quick = &m.data["quick"];
-    let user = std::env::var("USER").unwrap_or_else(|_| "Victoria".into());
+    let user = profile_name();
     let date = Local::now()
         .format(if m.settings()["date_format"] == "mdy" {
             "%A, %B %-d"
@@ -314,58 +411,79 @@ pub fn rows(m: &Model, r: &mut Rows) {
             Action::Rpc("session.action", json!({"action":"lock"}), true),
         ),
     ]);
-    // Wi-Fi and Bluetooth expand into a device list below their row.
+    // Wi-Fi and Bluetooth: the tile body switches the radio, the chevron
+    // expands the device list below the row.
     let st = &m.status;
     let mut pair = vec![];
     for kind in ["Wi-Fi", "Bluetooth"] {
         let open = m.expanded == Some(kind);
-        let (icon, sub, on) = if kind == "Wi-Fi" {
-            match &st.network {
-                Some((name, true)) => ("\u{f05a9}", name.clone(), true),
-                Some((name, false)) => ("\u{f0200}", format!("Wired · {name}"), true),
-                None => ("\u{f05aa}", "Disconnected".into(), false),
-            }
+        let (icon, sub, on, available) = if kind == "Wi-Fi" {
+            let (i, s, on) = wifi_tile(st);
+            (i, s, on, st.wifi.is_some())
         } else {
             match st.bluetooth {
-                Some(true) => ("\u{f00af}", "On".into(), true),
-                Some(false) => ("\u{f00b2}", "Off".into(), false),
-                None => ("\u{f00b2}", "Unavailable".into(), false),
+                Some(true) => ("\u{f00af}", "On".into(), true, true),
+                Some(false) => ("\u{f00b2}", "Off".into(), false, true),
+                None => ("\u{f00b2}", "Unavailable".into(), false, false),
             }
         };
-        pair.push(
-            Cell::button(kind, Action::Expand(kind))
-                .kind(Kind::Tile {
-                    icon: icon.into(),
-                    sub,
-                    chevron: true,
-                })
-                .active(on || open),
-        );
+        let mut cell = Cell::button(
+            kind,
+            if available {
+                Action::Radio(kind, !on)
+            } else {
+                Action::Expand(kind)
+            },
+        )
+        .kind(Kind::Tile {
+            icon: icon.into(),
+            sub,
+            chevron: true,
+        })
+        .active(on || open);
+        cell.alt = Action::Expand(kind);
+        pair.push(cell);
     }
     r.push(pair);
     if let Some(kind) = m.expanded {
-        if m.devices.is_empty() {
-            r.info(m.scan_status.as_deref().unwrap_or("Searching…"));
-        }
-        let icon = if kind == "Wi-Fi" {
-            "\u{f05a9}"
+        let on = if kind == "Wi-Fi" {
+            st.wifi
         } else {
-            "\u{f00af}"
+            st.bluetooth
         };
-        for d in &m.devices {
-            let sub = if kind == "Bluetooth" {
-                d.extra.clone()
+        if let Some(on) = on {
+            let label = format!("Turn {} {kind}", if on { "off" } else { "on" });
+            r.push(vec![Cell::button(label, Action::Radio(kind, !on)).kind(
+                Kind::Item {
+                    icon: "\u{f0425}".into(),
+                    sub: String::new(),
+                },
+            )]);
+        }
+        if on != Some(false) {
+            if m.devices.is_empty() {
+                r.info(m.scan_status.as_deref().unwrap_or("Searching…"));
+            }
+            let icon = if kind == "Wi-Fi" {
+                "\u{f05a9}"
             } else {
-                String::new()
+                "\u{f00af}"
             };
-            r.push(vec![Cell::button(
-                &d.label,
-                Action::Connect(kind, d.clone()),
-            )
-            .kind(Kind::Item {
-                icon: icon.into(),
-                sub,
-            })]);
+            for d in &m.devices {
+                let sub = if kind == "Bluetooth" {
+                    d.extra.clone()
+                } else {
+                    String::new()
+                };
+                r.push(vec![Cell::button(
+                    &d.label,
+                    Action::Connect(kind, d.clone()),
+                )
+                .kind(Kind::Item {
+                    icon: icon.into(),
+                    sub,
+                })]);
+            }
         }
     }
     let toggle = |title, icon, key: &'static str| {
@@ -419,7 +537,7 @@ pub fn rows(m: &Model, r: &mut Rows) {
             } else {
                 "Off".into()
             },
-            Action::Script("performance"),
+            Action::Run("performance"),
             st.performance,
         ),
     ]);
@@ -443,7 +561,7 @@ pub fn rows(m: &Model, r: &mut Rows) {
             "Focus mode",
             "\u{f186}",
             on_off(st.focus),
-            Action::Script("focus"),
+            Action::Run("focus"),
             st.focus,
         ),
     ]);
@@ -534,4 +652,52 @@ pub fn rows(m: &Model, r: &mut Rows) {
     ]);
     crate::media::rows(m, r, true);
     crate::capture::rows(m, r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridges_and_ethernet_are_wired() {
+        assert!(!is_wireless_kind("bridge"));
+        assert!(!is_wireless_kind("802-3-ethernet"));
+        assert!(is_wireless_kind("802-11-wireless"));
+    }
+
+    #[test]
+    fn wifi_tile_shows_wired_and_radio_state() {
+        let mut st = Status {
+            network: Some(("br0".into(), false)),
+            wifi: Some(true),
+            ..Default::default()
+        };
+        let (icon, sub, on) = wifi_tile(&st);
+        assert_eq!(icon, "\u{f0200}");
+        assert_eq!(sub, "Wired · Wi-Fi on");
+        assert!(on);
+        st.wifi = Some(false);
+        assert_eq!(wifi_tile(&st).1, "Wired · Wi-Fi off");
+        assert!(!wifi_tile(&st).2);
+        st.network = Some(("Home".into(), true));
+        st.wifi = Some(true);
+        assert_eq!(wifi_tile(&st), ("\u{f05a9}", "Home".into(), true));
+        st.network = None;
+        st.wifi = Some(false);
+        assert_eq!(wifi_tile(&st), ("\u{f05aa}", "Off".into(), false));
+    }
+
+    #[test]
+    fn display_name_prefers_profile() {
+        assert_eq!(
+            display_name(Some(r#"{"name":" Julia "}"#), Some("julia".into())),
+            "Julia"
+        );
+        assert_eq!(
+            display_name(Some(r#"{"name":""}"#), Some("julia".into())),
+            "julia"
+        );
+        assert_eq!(display_name(Some("not json"), None), "Victoria");
+        assert_eq!(display_name(None, Some("bob".into())), "bob");
+    }
 }

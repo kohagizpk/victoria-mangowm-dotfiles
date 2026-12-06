@@ -22,6 +22,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 zbus = { workspace = true, features = ["blocking-api"] }
 tokio.workspace = true
 futures-lite = "2"
+resvg = { version = "0.45", default-features = false }
 
 [dev-dependencies]
 sha2 = "0.10"

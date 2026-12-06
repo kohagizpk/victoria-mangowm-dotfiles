@@ -291,13 +291,14 @@ def run(args, root, stack):
             command(["grim", "-s", scale, "-o", output, str(args.screens / f"{kind}-{output}.png")])
             if kind == "control" and key:
                 # The last page holds the notification history: inspect it too.
-                # Keep the virtual keyboard attached while capturing, since its
-                # removal is a real keyboard leave and closes the panel.
                 with subprocess.Popen([key, "-d", "5", *["-k", "Down"] * 30, "-s", "1500"], env=env) as keyboard:
                     time.sleep(.8)
                     command(["grim", "-s", scale, "-o", output, str(args.screens / f"{kind}-{output}-end.png")])
                     keyboard.wait(timeout=5)
-                until(lambda: not proc.exists(), f"{kind} exit after keyboard removal")
+                # Losing the keyboard (sloppy focus, a removed keyboard) never
+                # closes a panel: only Esc, ×, a click outside or the daemon do.
+                time.sleep(.3)
+                assert proc.exists(), f"{kind} closed on keyboard leave"
         client.call("panel.close", kind=kind)
         until(lambda: not proc.exists(), f"{kind} process exit")
         peers = client.call("status")["server"]["peers"]

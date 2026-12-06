@@ -1,5 +1,42 @@
 use crate::{Action, Cell, Kind, Model, Rows};
-use chrono::{Datelike, Duration, Local, NaiveDate};
+use chrono::{Datelike, Duration, Local, NaiveDate, Timelike};
+
+/// Weather glyph (Material Design Icons) for wttr.in's condition emoji, and
+/// the reading without it. Clear skies get a moon at night.
+pub fn weather(text: &str, night: bool) -> (&'static str, String) {
+    const MAP: &[(&str, &str, &str)] = &[
+        // emoji, day, night
+        ("⛈", "\u{f067e}", "\u{f067e}"),
+        ("🌩", "\u{f0593}", "\u{f0593}"),
+        ("🌧", "\u{f0596}", "\u{f0596}"),
+        ("🌦", "\u{f0597}", "\u{f0597}"),
+        ("🌨", "\u{f0598}", "\u{f0598}"),
+        ("❄", "\u{f0f36}", "\u{f0f36}"),
+        ("🌫", "\u{f0591}", "\u{f0591}"),
+        ("⛅", "\u{f0595}", "\u{f0f31}"),
+        ("🌤", "\u{f0595}", "\u{f0f31}"),
+        ("☁", "\u{f0590}", "\u{f0590}"),
+        ("☀", "\u{f0599}", "\u{f0594}"),
+        ("✨", "\u{f0599}", "\u{f0594}"),
+    ];
+    let (icon, rest) = MAP
+        .iter()
+        .find_map(|(e, day, n)| {
+            text.find(e).map(|i| {
+                (
+                    if night { *n } else { *day },
+                    text[i + e.len()..].to_owned(),
+                )
+            })
+        })
+        .unwrap_or((
+            if night { "\u{f0594}" } else { "\u{f0599}" },
+            text.to_owned(),
+        ));
+    // Drop the emoji's variation selector and spacing.
+    let rest = rest.trim_start_matches(['\u{fe0f}', ' ']).trim().to_owned();
+    (icon, rest)
+}
 
 pub fn today() -> NaiveDate {
     Local::now().date_naive()
@@ -25,7 +62,7 @@ pub fn rows(m: &Model, rows: &mut Rows) {
     let sunday = m.settings()["date_format"] == "mdy";
     rows.push(vec![
         Cell::icon("\u{f0141}", Action::Month(-1)),
-        Cell::button(d.format("%B %Y").to_string(), Action::Today).kind(Kind::Month),
+        Cell::button(format!("\u{f00ed}  {}", d.format("%B %Y")), Action::Today).kind(Kind::Month),
         Cell::icon("\u{f0142}", Action::Month(1)),
     ]);
     let names = if sunday {
@@ -62,14 +99,18 @@ pub fn rows(m: &Model, rows: &mut Rows) {
     if m.weather_enabled() {
         let w = &m.data["weather"];
         rows.section("Weather");
+        let hour = Local::now().hour();
+        let (icon, sub) = match w["text"].as_str() {
+            Some(t) => weather(t, !(6..19).contains(&hour)),
+            None => (
+                "\u{f0599}",
+                w["error"].as_str().unwrap_or("Updating…").to_owned(),
+            ),
+        };
         rows.push(vec![Cell::label(m.string("quick", "weatherCity")).kind(
             Kind::Item {
-                icon: "\u{f0599}".into(),
-                sub: w["text"]
-                    .as_str()
-                    .or(w["error"].as_str())
-                    .unwrap_or("Updating…")
-                    .into(),
+                icon: icon.into(),
+                sub,
             },
         )]);
     }
@@ -82,6 +123,16 @@ pub fn rows(m: &Model, rows: &mut Rows) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn weather_conditions_map_to_icons() {
+        assert_eq!(weather("☀️ +25°C", false), ("\u{f0599}", "+25°C".into()));
+        assert_eq!(weather("☀️ +18°C", true).0, "\u{f0594}");
+        assert_eq!(weather("🌧 +12°C", false).0, "\u{f0596}");
+        assert_eq!(weather("⛈  +20°C", false).0, "\u{f067e}");
+        assert_eq!(weather("❄️ -2°C", false), ("\u{f0f36}", "-2°C".into()));
+        assert_eq!(weather("⛅️ +21°C", true).0, "\u{f0f31}");
+        assert_eq!(weather("+30°C", false).1, "+30°C");
+    }
     #[test]
     fn leap_and_week_origin() {
         let feb = NaiveDate::from_ymd_opt(2024, 2, 1).unwrap();

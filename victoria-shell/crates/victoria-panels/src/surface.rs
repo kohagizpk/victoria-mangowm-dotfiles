@@ -39,7 +39,10 @@ use sctk::{
         },
         WaylandSurface,
     },
-    shm::{Shm, ShmHandler},
+    shm::{
+        slot::{Buffer, SlotPool},
+        Shm, ShmHandler,
+    },
 };
 use smithay_client_toolkit as sctk;
 use std::{
@@ -56,7 +59,7 @@ use victoria_ui::{
     input::{Button, ScrollAccumulator},
     palette::{Palette, Rgb},
     shm::{Canvas, RenderOutcome, ShmCanvas},
-    surface::{ScaleGlobals, ScaleHandler, SurfaceScale},
+    surface::{ScaleGlobals, ScaleHandler, SurfaceScale, WpViewport},
     text::TextRenderer,
 };
 
@@ -67,8 +70,50 @@ struct Window {
     configured: bool,
     frame: bool,
 }
+/// Transparent click catcher under the popup: a press anywhere outside the
+/// panel closes it (moving the pointer away never does). One 1×1 ARGB pixel
+/// stretched by `wp_viewport`, so it costs 4 bytes of buffer memory.
+struct Backdrop {
+    layer: LayerSurface,
+    viewport: WpViewport,
+    pool: SlotPool,
+    buffer: Option<Buffer>,
+}
+impl Backdrop {
+    fn configure(&mut self, w: u32, h: u32) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        if self.buffer.is_none() {
+            let Ok((buffer, pixel)) = self.pool.create_buffer(
+                1,
+                1,
+                4,
+                sctk::reexports::client::protocol::wl_shm::Format::Argb8888,
+            ) else {
+                return;
+            };
+            pixel.fill(0);
+            self.buffer = Some(buffer);
+        }
+        let surf = self.layer.wl_surface();
+        surf.set_buffer_scale(1);
+        self.viewport.set_destination(w as i32, h as i32);
+        if let Some(b) = &self.buffer {
+            let _ = b.attach_to(surf);
+        }
+        surf.damage_buffer(0, 0, 1, 1);
+        self.layer.commit();
+    }
+}
+impl Drop for Backdrop {
+    fn drop(&mut self) {
+        self.viewport.destroy();
+    }
+}
 struct State {
     m: Model,
+    backdrop: Option<Backdrop>,
     registry: RegistryState,
     outputs: OutputState,
     seat: SeatState,
@@ -155,6 +200,7 @@ pub(super) fn run(opts: Options, m: Model, rx: Channel<Update>) -> Result<()> {
     let theme = Theme::new(m.palette.clone());
     let mut app = State {
         m,
+        backdrop: None,
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
         seat: SeatState::new(&globals, &qh),
@@ -243,6 +289,34 @@ pub(super) fn run(opts: Options, m: Model, rx: Channel<Update>) -> Result<()> {
         KeyboardInteractivity::Exclusive
     });
     layer.commit();
+    // Below the popup (Top < Overlay) and outside the bar's exclusive zone,
+    // so the bar keeps working while a click elsewhere closes the panel.
+    let back = compositor.create_surface(&qh);
+    if let Some(viewport) = scales.viewport(&back, &qh) {
+        match SlotPool::new(4, &app.shm) {
+            Ok(pool) => {
+                let blayer = layers.create_layer_surface(
+                    &qh,
+                    back,
+                    Layer::Top,
+                    Some("victoria-backdrop"),
+                    Some(&output),
+                );
+                blayer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+                blayer.set_exclusive_zone(0);
+                blayer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                blayer.set_size(0, 0);
+                blayer.commit();
+                app.backdrop = Some(Backdrop {
+                    layer: blayer,
+                    viewport,
+                    pool,
+                    buffer: None,
+                });
+            }
+            Err(_) => viewport.destroy(),
+        }
+    }
     app.window = Some(Window {
         layer,
         scale,
@@ -284,6 +358,8 @@ pub(super) fn run(opts: Options, m: Model, rx: Channel<Update>) -> Result<()> {
 }
 /// Logical side padding of every popup.
 const PAD: f64 = 18.;
+/// Width of the chevron strip of a split tile (logical px).
+const CHEVRON: f64 = 40.;
 /// Wheel step of the smooth scroll (logical px).
 const WHEEL: f64 = 52.;
 
@@ -388,6 +464,11 @@ fn row_gap(row: &[Cell]) -> f64 {
     }
 }
 impl State {
+    fn is_backdrop(&self, surface: &WlSurface) -> bool {
+        self.backdrop
+            .as_ref()
+            .is_some_and(|b| b.layer.wl_surface() == surface)
+    }
     fn viewport(&self) -> (f64, f64) {
         let top = if self.m.search() { 102. } else { 50. };
         let bottom = self.height as f64 - if self.m.error.is_empty() { 14. } else { 36. };
@@ -456,6 +537,7 @@ impl State {
         self.scroll = self.scroll.clamp(0., max_scroll);
         self.max_scroll = max_scroll;
         let mut clip_ids = vec![];
+        let mut icon_keys = vec![];
         for (i, row) in rows.iter().enumerate() {
             let (ry, rh) = spans[i];
             let ry = top + ry - self.scroll;
@@ -504,6 +586,9 @@ impl State {
                 if let Action::Copy(id) = cell.action {
                     clip_ids.push(id);
                 }
+                if let Some(k) = cell.image.as_ref().filter(|k| k.starts_with("icon:")) {
+                    icon_keys.push(k.clone());
+                }
                 let hot = cell.action != Action::None
                     && (self.hover == Some((i, col))
                         || (self.key_nav && self.selected == (i, col)));
@@ -543,6 +628,11 @@ impl State {
             });
         }
         self.m.visible_thumbs(&clip_ids);
+        if !icon_keys.is_empty() {
+            let sc = self.window.as_ref().map_or(1., |w| w.scale.factor());
+            let px = (crate::icons::SIDE * sc as f64).ceil() as u32;
+            self.m.visible_icons(&icon_keys, px);
+        }
         tiles
     }
     fn draw(&mut self) {
@@ -1205,7 +1295,13 @@ fn paint(c: &mut Canvas<'_>, clip: &Region, text: &mut TextRenderer, th: &Theme,
                 side,
             );
             let tx = x + 52. * s;
-            let tw = w - 52. * s - if *chevron { 26. * s } else { 10. * s };
+            let tw = w
+                - 52. * s
+                - if *chevron {
+                    CHEVRON as f32 * s
+                } else {
+                    10. * s
+                };
             label(
                 c,
                 clip,
@@ -1229,14 +1325,32 @@ fn paint(c: &mut Canvas<'_>, clip: &Region, text: &mut TextRenderer, th: &Theme,
                 Align::Left,
             );
             if *chevron {
+                let cw = CHEVRON as f32 * s;
+                if cell.alt != Action::None {
+                    // Split tile: a hairline separates the expand strip.
+                    rounded(
+                        c,
+                        clip,
+                        x + w - cw,
+                        y + 12. * s,
+                        s.max(1.),
+                        h - 24. * s,
+                        0.,
+                        if cell.active {
+                            th.ac(0.55)
+                        } else {
+                            th.fg(0.14)
+                        },
+                    );
+                }
                 glyph(
                     c,
                     clip,
                     text,
                     "\u{f0142}",
                     14. * s,
-                    th.fg(0.6),
-                    [x + w - 30. * s, y, 24. * s, h],
+                    th.fg(0.7),
+                    [x + w - cw, y, cw, h],
                 );
             }
         }
@@ -1364,15 +1478,21 @@ fn paint(c: &mut Canvas<'_>, clip: &Region, text: &mut TextRenderer, th: &Theme,
             );
         }
         Kind::Media(sub) => {
-            glyph(
-                c,
-                clip,
-                text,
-                "\u{f075a}",
-                18. * s,
-                th.p.accent.color(1.),
-                [x + 10. * s, y, 28. * s, h],
-            );
+            match &t.image {
+                Some(image) => {
+                    let side = 28. * s;
+                    draw_image(c, clip, image, x + 10. * s, y + (h - side) * 0.5, side, 0.);
+                }
+                None => glyph(
+                    c,
+                    clip,
+                    text,
+                    "\u{f075a}",
+                    18. * s,
+                    th.p.accent.color(1.),
+                    [x + 10. * s, y, 28. * s, h],
+                ),
+            }
             let tx = x + 46. * s;
             let tw = w - 50. * s;
             label(
@@ -1530,8 +1650,17 @@ fn paint(c: &mut Canvas<'_>, clip: &Region, text: &mut TextRenderer, th: &Theme,
             }
             let side = 32. * s;
             let by = y + (h - side) * 0.5;
+            let theme_icon = cell.image.as_ref().is_some_and(|k| k.starts_with("icon:"));
             match &t.image {
-                Some(image) => draw_image(c, clip, image, x + 6. * s, by, side, 8. * s),
+                Some(image) => draw_image(
+                    c,
+                    clip,
+                    image,
+                    x + 6. * s,
+                    by,
+                    side,
+                    if theme_icon { 0. } else { 8. * s },
+                ),
                 None if !icon.is_empty() => {
                     rounded(c, clip, x + 6. * s, by, side, side, 10. * s, th.fg(0.08));
                     let ink = if cell.active {
@@ -1699,7 +1828,11 @@ fn draw_image(
                 let b = j as f32 + 0.5 - y;
                 let d = ((a - a.clamp(r, w - r)).powi(2) + (b - b.clamp(r, h - r)).powi(2)).sqrt();
                 // Antialiased corner: coverage over the last pixel.
-                let cover = (r + 0.5 - d).clamp(0., 1.);
+                let cover = if r <= 0. {
+                    1.
+                } else {
+                    (r + 0.5 - d).clamp(0., 1.)
+                };
                 if cover <= 0. {
                     continue;
                 }
@@ -1777,9 +1910,12 @@ impl ScaleHandler for State {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
+        surface: &WlSurface,
         scale: u32,
     ) {
+        if self.is_backdrop(surface) {
+            return;
+        }
         if let Some(w) = &mut self.window {
             if w.scale.set_fractional(scale) {
                 self.dirty = true;
@@ -1792,9 +1928,12 @@ impl CompositorHandler for State {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
+        surface: &WlSurface,
         scale: i32,
     ) {
+        if self.is_backdrop(surface) {
+            return;
+        }
         if let Some(w) = &mut self.window {
             if w.scale.set_integer(scale) {
                 self.dirty = true;
@@ -1853,18 +1992,28 @@ impl OutputHandler for State {
     }
 }
 impl LayerShellHandler for State {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self.is_backdrop(layer.wl_surface()) {
+            self.backdrop = None;
+            return;
+        }
         self.m.exit = true;
     }
     fn configure(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &LayerSurface,
+        layer: &LayerSurface,
         c: LayerSurfaceConfigure,
         _: u32,
     ) {
         let (w, h) = c.new_size;
+        if self.is_backdrop(layer.wl_surface()) {
+            if let Some(b) = &mut self.backdrop {
+                b.configure(w, h);
+            }
+            return;
+        }
         if w > 0 {
             self.width = w.min(4096)
         }
@@ -1947,9 +2096,9 @@ impl KeyboardHandler for State {
         _: &WlSurface,
         _: u32,
     ) {
-        if self.focused {
-            self.m.exit = true;
-        }
+        // MangoWM's sloppy focus moves the keyboard with the pointer: losing
+        // focus must not close the panel. Only Esc, × or a click outside do.
+        self.focused = false;
     }
     fn press_key(
         &mut self,
@@ -1985,7 +2134,18 @@ impl KeyboardHandler for State {
                 let (top, bottom) = self.viewport();
                 self.target = (self.target - (bottom - top) * 0.8).max(0.);
             }
+            // Split tiles: Return opens the list (which has its own on/off
+            // row), Space flips the switch, as the tile body does on click.
             Keysym::Return | Keysym::KP_Enter => {
+                if let Some(c) = cell {
+                    self.action(if c.alt != Action::None {
+                        c.alt.clone()
+                    } else {
+                        c.action.clone()
+                    });
+                }
+            }
+            Keysym::space if !self.m.search() => {
                 if let Some(c) = cell {
                     self.action(c.action.clone());
                 }
@@ -2048,6 +2208,12 @@ impl PointerHandler for State {
         events: &[PointerEvent],
     ) {
         for e in events {
+            if self.is_backdrop(&e.surface) {
+                if matches!(e.kind, PointerEventKind::Press { .. }) {
+                    self.m.exit = true;
+                }
+                continue;
+            }
             let (x, y) = e.position;
             let tile = self.tile_at(x, y);
             match e.kind {
@@ -2092,7 +2258,14 @@ impl PointerHandler for State {
                         self.slide(x, true);
                     } else if let Some(t) = tile {
                         match Button::from_linux(button) {
-                            Button::Left => self.action(t.cell.action),
+                            Button::Left => {
+                                // Split tile: the chevron strip has its own action.
+                                let chevron =
+                                    matches!(t.cell.kind, Kind::Tile { chevron: true, .. })
+                                        && t.cell.alt != Action::None
+                                        && x >= t.rect.x + t.rect.w - CHEVRON;
+                                self.action(if chevron { t.cell.alt } else { t.cell.action })
+                            }
                             Button::Middle => {
                                 if let Action::Copy(id) = t.cell.action {
                                     if let Err(e) = self.m.delete(id) {

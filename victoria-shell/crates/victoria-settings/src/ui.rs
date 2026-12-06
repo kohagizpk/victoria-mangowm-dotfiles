@@ -64,7 +64,7 @@ use victoria_ui::{
 
 use crate::builder::{self, Op};
 use crate::editor::{Kind, Tab, Val, F};
-use crate::{Act, App, Confirm, Options, Result, Text, Update, Wall};
+use crate::{Act, App, AvatarOp, Confirm, Options, Result, Text, Update, Wall};
 
 pub const WALL_COLS: usize = 4;
 const SIDE: f64 = 208.0;
@@ -114,6 +114,8 @@ pub enum K {
         loaded: bool,
         selected: bool,
     },
+    /// Round profile picture (label = initials when there is none).
+    Avatar,
     /// Position of the scrolled content.
     Scroll,
 }
@@ -598,17 +600,96 @@ fn content(app: &App, c: &mut Col, measure: &mut dyn FnMut(&str) -> f64) {
     }
     match app.tab {
         Tab::Profile => {
+            // Picture, name and the picture buttons.
+            let side = 96.0;
+            let name = app.ed.draft.profile.trim().to_owned();
+            let initials: String = name
+                .split_whitespace()
+                .filter_map(|p| p.chars().next())
+                .take(2)
+                .collect::<String>()
+                .to_uppercase();
+            let top = c.y;
+            c.push(w(RectF::new(c.x, top, side, side), K::Avatar, initials));
+            let left = c.x;
+            let bx = c.x + side + 20.0;
+            c.push(w(
+                RectF::new(bx, top + 6.0, c.cw - side - 20.0, 24.0),
+                K::Heading,
+                if name.is_empty() {
+                    "No name".into()
+                } else {
+                    name
+                },
+            ));
+            c.x = bx;
+            c.y = top + 42.0;
+            let has = crate::avatar::exists();
+            let mut buttons = vec![(
+                if app.picking {
+                    "Choosing…".to_owned()
+                } else {
+                    "Choose picture…".to_owned()
+                },
+                "avatar-choose".to_owned(),
+                Act::Avatar(AvatarOp::Choose),
+                true,
+                !app.picking,
+            )];
+            if has {
+                buttons.push((
+                    "Remove picture".into(),
+                    "avatar-remove".into(),
+                    Act::Avatar(AvatarOp::Remove),
+                    false,
+                    !app.picking,
+                ));
+            }
+            c.buttons(buttons);
+            c.x = left;
+            c.y = top + side + 14.0;
+            if !app.avatars.is_empty() {
+                c.line(K::Muted, "From ~/Pictures/Avatars", 18.0);
+                let (tw, th) = (84.0, 84.0 + 26.0);
+                let per = ((c.cw + 10.0) / (tw + 10.0)).floor().max(1.0) as usize;
+                for (i, p) in app.avatars.iter().enumerate() {
+                    let (col, row) = (i % per, i / per);
+                    let key = format!("avatar:{i}");
+                    let stem = p
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    c.push(ctl(
+                        RectF::new(
+                            c.x + col as f64 * (tw + 10.0),
+                            c.y + row as f64 * (th + 10.0),
+                            tw,
+                            th,
+                        ),
+                        K::Thumb {
+                            loaded: app.images.contains_key(&key),
+                            key: key.clone(),
+                            selected: false,
+                        },
+                        stem,
+                        key,
+                        if app.picking {
+                            Act::None
+                        } else {
+                            Act::Avatar(AvatarOp::Gallery(i))
+                        },
+                    ));
+                }
+                let rows = app.avatars.len().div_ceil(per);
+                c.y += rows as f64 * (th + 10.0) + 4.0;
+            }
             fields(c, app, Tab::Profile);
             let login = std::env::var("USER").unwrap_or_default();
-            c.line(K::Muted, format!("Account: {login}"), 20.0);
-            let face = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".face");
             c.line(
                 K::Muted,
-                if face.is_file() {
-                    "Picture: ~/.face (also used by display managers)".to_owned()
-                } else {
-                    "No picture yet: save one as ~/.face".to_owned()
-                },
+                format!(
+                    "Account: {login} · picture saved as ~/.face (also used by the lock screen)"
+                ),
                 20.0,
             );
         }
@@ -1171,6 +1252,8 @@ struct Painter<'a> {
     th: &'a Theme,
     text: &'a mut TextRenderer,
     thumbs: Option<&'a HashMap<String, Arc<Pixmap>>>,
+    images: &'a HashMap<String, Arc<Pixmap>>,
+    avatar: Option<&'a Arc<Pixmap>>,
 }
 
 impl Painter<'_> {
@@ -1508,6 +1591,17 @@ impl Painter<'_> {
                     }
                 }
             }
+            K::Avatar => {
+                let side = wd.min(h);
+                match self.avatar {
+                    Some(img) => draw_over(c, img, x, y, side),
+                    None => {
+                        c.fill_rounded(x, y, side, side, side * 0.5, th.accent);
+                        let initials = if it.label.is_empty() { "?" } else { &it.label };
+                        self.label(c, initials, (x, y, side, side), 30.0 * sc, th.ink, true);
+                    }
+                }
+            }
             K::Thumb { key, selected, .. } => {
                 if *selected {
                     c.fill_rounded(
@@ -1521,7 +1615,15 @@ impl Painter<'_> {
                 }
                 c.fill_rounded(x, y, wd, h, 9.0 * sc, th.card);
                 let ih = h - 26.0 * sc;
-                match self.thumbs.and_then(|t| t.get(key)) {
+                match self
+                    .thumbs
+                    .and_then(|t| t.get(key))
+                    .or_else(|| self.images.get(key))
+                {
+                    Some(img) if key.starts_with("avatar:") => {
+                        let side = ih.min(wd) - 12.0 * sc;
+                        draw_over(c, img, x + (wd - side) * 0.5, y + 6.0 * sc, side);
+                    }
                     Some(img) => draw_image(c, img, x, y, wd, ih),
                     None => self.label(c, "…", (x, y, wd, ih), 18.0 * sc, th.muted, true),
                 }
@@ -1618,6 +1720,46 @@ fn frame_edges(c: &mut Canvas<'_>, pw: f32, ph: f32, r: f32, line: f32, border: 
 }
 
 /// Fit `image` in the box (cover-cropped), rounded top corners, nearest sampling.
+/// Source-over a (premultiplied, possibly round) image into a `side` square.
+fn draw_over(c: &mut Canvas<'_>, image: &Pixmap, x: f32, y: f32, side: f32) {
+    let ratio = side / image.width().max(image.height()) as f32;
+    let stride = c.width() as usize;
+    let bound = victoria_common::layout::Rect::new(
+        x.floor() as i32,
+        y.floor() as i32,
+        side.ceil() as i32,
+        side.ceil() as i32,
+    );
+    for rect in c.region.rects() {
+        let Some(area) = rect.intersect(&bound) else {
+            continue;
+        };
+        for j in area.y..area.bottom() {
+            for i in area.x..area.right() {
+                if i as usize >= stride || j as u32 >= c.height() {
+                    continue;
+                }
+                let sx = (((i as f32 + 0.5 - x) / ratio) as u32).min(image.width() - 1);
+                let sy = (((j as f32 + 0.5 - y) / ratio) as u32).min(image.height() - 1);
+                let src = image.pixels()[sy as usize * image.width() as usize + sx as usize];
+                let a = src.alpha() as f32 / 255.;
+                if a <= 0. {
+                    continue;
+                }
+                let dst = &mut c.pixmap.pixels_mut()[j as usize * stride + i as usize];
+                let mix = |s: u8, d: u8| (s as f32 + d as f32 * (1. - a)).round().min(255.) as u8;
+                *dst = tiny_skia::PremultipliedColorU8::from_rgba(
+                    mix(src.red(), dst.red()),
+                    mix(src.green(), dst.green()),
+                    mix(src.blue(), dst.blue()),
+                    mix(src.alpha(), dst.alpha()),
+                )
+                .unwrap_or(*dst);
+            }
+        }
+    }
+}
+
 fn draw_image(c: &mut Canvas<'_>, image: &Pixmap, x: f32, y: f32, bw: f32, bh: f32) {
     let ratio = (bw / image.width() as f32).max(bh / image.height() as f32);
     let (sw, sh) = (bw / ratio, bh / ratio);
@@ -1680,6 +1822,8 @@ struct State {
     pointer: Option<WlPointer>,
     mods: Modifiers,
     focused_kb: bool,
+    /// Unmapped while the file chooser is open.
+    hidden: bool,
     text: TextRenderer,
     items: Vec<W>,
     width: u32,
@@ -1764,6 +1908,7 @@ pub fn run(o: Options, app: App, rx: Channel<Update>) -> Result<()> {
         pointer: None,
         mods: Modifiers::default(),
         focused_kb: false,
+        hidden: false,
         text: fonts(),
         items: vec![],
         width,
@@ -1936,6 +2081,27 @@ impl State {
     }
 
     fn draw(&mut self) {
+        // The settings window is an exclusive overlay: while the file
+        // chooser is open it unmaps so the dialog is visible and focusable.
+        if let Some(win) = &mut self.window {
+            if self.app.picking && !self.hidden {
+                let surf = win.layer.wl_surface();
+                surf.attach(None, 0, 0);
+                surf.commit();
+                win.configured = false;
+                win.frame = false;
+                win.canvas = None;
+                self.hidden = true;
+                return;
+            }
+            if !self.app.picking && self.hidden {
+                // An empty commit remaps the layer surface after a new configure.
+                self.hidden = false;
+                self.items.clear();
+                win.layer.commit();
+                return;
+            }
+        }
         if self
             .window
             .as_ref()
@@ -1983,6 +2149,8 @@ impl State {
             th: &self.theme,
             text: &mut self.text,
             thumbs,
+            images: &self.app.images,
+            avatar: self.app.avatar.as_ref(),
         };
         let items = &self.items;
         let outcome = canvas.render(surf, sc, |c| {
@@ -2596,12 +2764,10 @@ impl KeyboardHandler for State {
         _: &WlSurface,
         _: u32,
     ) {
-        // Real focus loss closes, but never drops a draft silently.
-        if self.focused_kb {
-            self.focused_kb = false;
-            self.app.request_close();
-            self.dirty = true;
-        }
+        // MangoWM's sloppy focus moves the keyboard with the pointer, and
+        // the file chooser takes it too: losing focus never closes Settings
+        // (Esc, Close or the bar do).
+        self.focused_kb = false;
     }
     fn press_key(
         &mut self,

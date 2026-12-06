@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-from victoria_settings import HOME, MANGO, LOCAL, STATE, atomic, command, check_mango
+from victoria_settings import HOME, MANGO, LOCAL, STATE, atomic, command, check_mango, swaync_running
 ROOT=Path(__file__).resolve().parent
 import victoria_paths
 RUNTIME=victoria_paths.runtime_dir()/'session'
@@ -60,10 +60,19 @@ def performance(enabled=None):
                 if actions:
                     actions[0]['active']=enabled
                     atomic(panel,json.dumps(config,ensure_ascii=False,indent=2)+'\n')
-            if shutil.which('swaync-client'):command(['swaync-client','-R'],required=False)
+            # Any swaync-client call D-Bus-activates swaync, which then takes
+            # org.freedesktop.Notifications from victoria-daemon: only reload a running one.
+            if shutil.which('swaync-client') and swaync_running():command(['swaync-client','-R'],required=False)
+        reload_mango()
         if shutil.which('notify-send'):
             command(['notify-send','-a','Victoria','Performance mode','Enabled · effects disabled' if enabled else 'Disabled · personal effects restored'],required=False)
         return enabled
+
+
+def reload_mango():
+    """Make the live compositor apply (or drop) the overlay right away."""
+    if os.environ.get('WAYLAND_DISPLAY') and shutil.which('mmsg'):
+        command(['mmsg','dispatch','reload_config'],timeout=5,required=False)
 
 
 def hyprlock_config():

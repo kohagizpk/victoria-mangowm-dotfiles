@@ -204,6 +204,8 @@ const INT: fn(i64, i64, i64) -> Kind = |min, max, step| Kind::Int { min, max, st
 
 fields! {
     ProfileName: Profile, "profile.name", "Display name", Kind::Text { max: 40 };
+    WeatherOn: Profile, "weatherOn", "Weather (calendar and bar)", Kind::Bool;
+    WeatherCity: Profile, "weatherCity", "Weather city", Kind::Text { max: 60 };
     FontSize: Appearance, "font_size", "Font size", INT(10, 20, 1);
     Gaps: Appearance, "gaps", "Window gaps", INT(0, 30, 1);
     Border: Appearance, "border", "Border width", INT(0, 8, 1);
@@ -254,6 +256,8 @@ impl F {
         let int = |n: u32| Val::Int(n as i64);
         match self {
             F::ProfileName => Val::Text(d.profile.clone()),
+            F::WeatherOn => Val::Bool(d.quick.weather_on),
+            F::WeatherCity => Val::Text(d.quick.weather_city.clone()),
             F::FontSize => int(s.font_size),
             F::Gaps => int(s.gaps),
             F::Border => int(s.border),
@@ -311,6 +315,16 @@ impl F {
         let s = &mut d.settings;
         match self {
             F::ProfileName => d.profile = text.chars().take(40).collect(),
+            F::WeatherOn => d.quick.weather_on = b,
+            F::WeatherCity => {
+                let city: String = text.chars().take(60).collect();
+                // Typing the first city is asking for weather: switch it on
+                // instead of keeping a city that silently does nothing.
+                if d.quick.weather_city.trim().is_empty() && !city.trim().is_empty() {
+                    d.quick.weather_on = true;
+                }
+                d.quick.weather_city = city;
+            }
             F::FontSize => s.font_size = n,
             F::Gaps => s.gaps = n,
             F::Border => s.border = n,
@@ -415,7 +429,7 @@ impl F {
     }
 
     pub fn is_quick(self) -> bool {
-        self == F::Dnd
+        matches!(self, F::Dnd | F::WeatherOn | F::WeatherCity)
     }
 
     /// Stored in settings.json.
@@ -474,6 +488,13 @@ pub fn check(d: &Draft) -> Vec<(String, String)> {
     }
     if d.profile.trim().is_empty() {
         out.push(("profile.name".into(), "the display name is empty".into()));
+    }
+    // Never turn weather off behind the user's back: say what is missing.
+    if d.quick.weather_on && d.quick.weather_city.trim().is_empty() {
+        out.push((
+            "weatherCity".into(),
+            "type a city (e.g. Curitiba) or turn weather off".into(),
+        ));
     }
     out
 }
@@ -848,6 +869,28 @@ mod tests {
     fn editor() -> Editor {
         let dir = std::env::temp_dir().join(format!("victoria-editor-{}", std::process::id()));
         Editor::new(dir, &config(7))
+    }
+
+    #[test]
+    fn weather_lives_on_the_profile_tab() {
+        let mut e = editor();
+        assert_eq!(F::WeatherOn.tab(), Tab::Profile);
+        assert_eq!(F::WeatherCity.tab(), Tab::Profile);
+        assert!(F::WeatherOn.is_quick() && !F::WeatherCity.is_settings());
+        e.draft.quick.weather_on = false;
+        e.draft.quick.weather_city.clear();
+        F::WeatherCity.set(&mut e.draft, Val::Text("São Paulo".into()));
+        assert_eq!(F::WeatherCity.get(&e.draft), Val::Text("São Paulo".into()));
+        assert_eq!(F::WeatherOn.get(&e.draft), Val::Bool(true));
+        assert!(check(&e.draft).iter().all(|(k, _)| k != "weatherCity"));
+        F::WeatherOn.step(&mut e.draft, 1);
+        assert_eq!(F::WeatherOn.get(&e.draft), Val::Bool(false));
+        assert_eq!(e.draft.quick.weather_city, "São Paulo");
+        // On without a city is reported, not silently switched off.
+        F::WeatherCity.set(&mut e.draft, Val::Text(String::new()));
+        F::WeatherOn.set(&mut e.draft, Val::Bool(true));
+        assert!(check(&e.draft).iter().any(|(k, _)| k == "weatherCity"));
+        assert!(e.dirty_tabs().contains(&Tab::Profile));
     }
 
     #[test]

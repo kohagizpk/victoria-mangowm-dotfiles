@@ -58,6 +58,16 @@ impl ScaleGlobals {
         self.fractional.is_some() && self.viewporter.is_some()
     }
 
+    /// A bare viewport, e.g. to stretch a 1×1 buffer over a whole output.
+    pub fn viewport<D>(&self, surface: &WlSurface, qh: &QueueHandle<D>) -> Option<WpViewport>
+    where
+        D: Dispatch<WpViewport, ()> + 'static,
+    {
+        self.viewporter
+            .as_ref()
+            .map(|v| v.get_viewport(surface, qh, ()))
+    }
+
     /// Attach scale tracking to a new surface.
     pub fn attach<D>(&self, surface: &WlSurface, qh: &QueueHandle<D>) -> SurfaceScale
     where

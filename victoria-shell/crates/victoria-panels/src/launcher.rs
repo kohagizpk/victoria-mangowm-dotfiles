@@ -18,6 +18,9 @@ use victoria_common::{
 pub struct Entry {
     pub id: String,
     pub name: String,
+    /// `Icon=`: a theme name or an absolute path.
+    #[serde(default)]
+    pub icon: String,
     path: PathBuf,
     search: String,
 }
@@ -91,6 +94,7 @@ fn parse(id: String, path: PathBuf, src: &str, desktops: &[&str], locale: &str) 
     Some(Entry {
         id,
         name,
+        icon: crate::icons::clean(field("Icon")).unwrap_or_default(),
         path,
         search,
     })
@@ -147,7 +151,7 @@ fn codec() -> impl Options {
     bincode::DefaultOptions::new().with_limit(4 << 20)
 }
 pub fn cached() -> Vec<Entry> {
-    let path = paths::cache_dir().join("applications-v1.bin");
+    let path = paths::cache_dir().join("applications-v2.bin");
     if !fs::metadata(&path).is_ok_and(|m| m.len() <= 4 << 20) {
         return vec![];
     }
@@ -169,7 +173,7 @@ pub fn index() -> Vec<Entry> {
     if let Ok(bytes) = codec().serialize(&(&ctx, &entries)) {
         let dir = paths::cache_dir();
         if fs::create_dir_all(&dir).is_ok() {
-            let _ = write_atomic(&dir.join("applications-v1.bin"), &bytes, 0o600);
+            let _ = write_atomic(&dir.join("applications-v2.bin"), &bytes, 0o600);
         }
     }
     entries
@@ -282,11 +286,16 @@ pub fn rows(m: &Model, r: &mut Rows) {
             .then_with(|| x.id.cmp(&y.id))
     });
     for (_, e) in ranks {
-        r.push(vec![Cell::button(&e.name, Action::Launch(e.id.clone()))
-            .kind(crate::Kind::Item {
+        let mut cell =
+            Cell::button(&e.name, Action::Launch(e.id.clone())).kind(crate::Kind::Item {
                 icon: "\u{f08c6}".into(),
                 sub: String::new(),
-            })]);
+            });
+        // The real icon replaces the glyph once the worker has it.
+        if !e.icon.is_empty() {
+            cell.image = Some(crate::icons::key(&e.icon));
+        }
+        r.push(vec![cell]);
     }
     if r.is_empty() {
         r.info("No matching applications");
@@ -301,6 +310,11 @@ mod tests {
         let parse =
             |s: &str| super::parse("files.desktop".into(), "a".into(), s, &["Mango"], "pt_BR");
         assert_eq!(parse(src).unwrap().name, "Arquivos");
+        assert_eq!(parse(src).unwrap().icon, "");
+        let with_icon = format!("{src}\nIcon=org.mozilla.firefox");
+        assert_eq!(parse(&with_icon).unwrap().icon, "org.mozilla.firefox");
+        let hostile = format!("{src}\nIcon=../../etc/passwd");
+        assert_eq!(parse(&hostile).unwrap().icon, "");
         for flag in [
             "Hidden=true",
             "NoDisplay=true",

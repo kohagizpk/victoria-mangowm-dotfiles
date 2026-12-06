@@ -522,6 +522,70 @@ fn netlink_socket(protocol: Option<rustix::net::Protocol>, groups: u32) -> io::R
 pub struct NetState {
     pub links: BTreeMap<u32, (String, bool, bool)>,
     pub addrs: BTreeMap<u32, Vec<[u8; 4]>>,
+    /// Test roots for `/sys/class/net` and `/proc/net/route`.
+    pub sysfs: Option<PathBuf>,
+    pub routes: Option<PathBuf>,
+}
+
+/// What kind of link an interface is, for the bar's network chip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LinkClass {
+    Wired,
+    Wireless,
+    Other,
+}
+
+fn is_wireless_link(dir: &Path) -> bool {
+    dir.join("wireless").exists() || dir.join("phy80211").exists()
+}
+
+/// Classify through sysfs: Wi-Fi has `wireless/`; a bridge (`br0` carrying
+/// `eth0` for libvirt) is as wired as its physical ports; names are the
+/// fallback when sysfs is silent.
+pub fn link_class(sys: &Path, name: &str) -> LinkClass {
+    let dir = sys.join(name);
+    if is_wireless_link(&dir) {
+        return LinkClass::Wireless;
+    }
+    if let Ok(ports) = std::fs::read_dir(dir.join("brif")) {
+        let mut best = LinkClass::Other;
+        for port in ports.flatten() {
+            let port = port.file_name();
+            let port = port.to_string_lossy();
+            let pdir = sys.join(&*port);
+            let class = if is_wireless_link(&pdir) {
+                LinkClass::Wireless
+            } else if port.starts_with('e') || pdir.join("device").exists() {
+                // Physical NIC; taps (vnet*) and veths have no `device`.
+                LinkClass::Wired
+            } else {
+                LinkClass::Other
+            };
+            best = best.min(class);
+        }
+        return best;
+    }
+    if name.starts_with('e') {
+        LinkClass::Wired
+    } else if name.starts_with('w') {
+        LinkClass::Wireless
+    } else {
+        LinkClass::Other
+    }
+}
+
+/// Interface of the default route with the lowest metric (`/proc/net/route`).
+pub fn default_route(table: &str) -> Option<String> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            (f.len() >= 8 && f[1] == "00000000" && f[7] == "00000000")
+                .then(|| (f[6].parse::<u32>().unwrap_or(u32::MAX), f[0].to_owned()))
+        })
+        .min()
+        .map(|(_, n)| n)
 }
 
 impl NetState {
@@ -554,10 +618,30 @@ impl NetState {
         }
     }
 
+    fn sys(&self) -> PathBuf {
+        self.sysfs
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("/sys/class/net"))
+    }
+
+    /// Whether `iface` is a Wi-Fi link (sysfs, then its name).
+    pub fn wireless(&self, iface: &str) -> bool {
+        link_class(&self.sys(), iface) == LinkClass::Wireless
+    }
+
     /// The primary connection: an up, non-loopback link with an IPv4
-    /// address; wired names sort before wireless.
+    /// address. Wired links (also bridges over a physical NIC) beat Wi-Fi,
+    /// which beats anything else; ties go to the default route.
     pub fn primary(&self) -> Option<(String, [u8; 4])> {
-        let mut best: Option<(u8, String, [u8; 4])> = None;
+        let sys = self.sys();
+        let routes = std::fs::read_to_string(
+            self.routes
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("/proc/net/route")),
+        )
+        .unwrap_or_default();
+        let default = default_route(&routes);
+        let mut best: Option<((LinkClass, bool), String, [u8; 4])> = None;
         for (index, (name, up, loopback)) in &self.links {
             if !up || *loopback {
                 continue;
@@ -565,13 +649,7 @@ impl NetState {
             let Some(addr) = self.addrs.get(index).and_then(|l| l.first()) else {
                 continue;
             };
-            let rank = if name.starts_with('e') {
-                0
-            } else if name.starts_with('w') {
-                1
-            } else {
-                2
-            };
+            let rank = (link_class(&sys, name), default.as_deref() != Some(name));
             if best.as_ref().map_or(true, |(r, _, _)| rank < *r) {
                 best = Some((rank, name.clone(), *addr));
             }
@@ -1581,6 +1659,56 @@ mod tests {
             addr: [192, 168, 0, 10],
         });
         assert_eq!(st.primary(), None);
+    }
+
+    #[test]
+    fn wired_bridge_beats_wifi() {
+        let dir = std::env::temp_dir().join(format!("victoria-net-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sys = dir.join("net");
+        for d in [
+            "br0/bridge",
+            "br0/brif/eth0",
+            "eth0/device",
+            "wlan0/wireless",
+            "virbr0/brif/vnet0",
+            "vnet0",
+        ] {
+            std::fs::create_dir_all(sys.join(d)).unwrap();
+        }
+        std::fs::write(
+            dir.join("route"),
+            "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n\
+             wlan0\t00000000\t0164A8C0\t0003\t0\t0\t600\t00000000\n\
+             br0\t00000000\t0164A8C0\t0003\t0\t0\t425\t00000000\n",
+        )
+        .unwrap();
+        let mut st = NetState {
+            sysfs: Some(sys.clone()),
+            routes: Some(dir.join("route")),
+            ..Default::default()
+        };
+        for (i, name, addr) in [
+            (2, "eth0", None),
+            (3, "wlan0", Some([192, 168, 1, 20])),
+            (4, "br0", Some([192, 168, 100, 10])),
+            (5, "virbr0", Some([192, 168, 122, 1])),
+        ] {
+            st.links.insert(i, (name.into(), true, false));
+            if let Some(a) = addr {
+                st.addrs.insert(i, vec![a]);
+            }
+        }
+        assert_eq!(link_class(&sys, "br0"), LinkClass::Wired);
+        assert_eq!(link_class(&sys, "virbr0"), LinkClass::Other);
+        assert_eq!(st.primary(), Some(("br0".into(), [192, 168, 100, 10])));
+        assert!(!st.wireless("br0"));
+        assert!(st.wireless("wlan0"));
+        // Without the cable only Wi-Fi is left.
+        st.links.remove(&4);
+        assert_eq!(st.primary(), Some(("wlan0".into(), [192, 168, 1, 20])));
+        assert_eq!(default_route("Iface\tDestination\n"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

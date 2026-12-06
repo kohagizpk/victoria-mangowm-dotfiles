@@ -89,6 +89,23 @@ class SessionTests(unittest.TestCase):
             self.session.performance(False);self.session.performance(False)
             self.assertFalse(self.session.performance_enabled())
 
+    def test_performance_reloads_mango_and_never_wakes_swaync(self):
+        mango=self.home/'mango';local=mango/'local';local.mkdir(parents=True)
+        (mango/'config.conf').write_text('')
+        swaync=self.home/'swaync';swaync.mkdir()
+        (swaync/'config.json').write_text(json.dumps({'widget-config':{'buttons-grid#performance':{'actions':[{'active':False}]}}}))
+        with patch.object(self.session,'MANGO',mango),patch.object(self.session,'LOCAL',local),patch.object(self.session,'STATE',self.home/'state'),\
+             patch.object(self.session,'check_mango'),patch.object(self.session,'known_mango_errors',return_value=set()),\
+             patch.object(self.session.shutil,'which',return_value='/usr/bin/tool'),patch.dict(os.environ,{'WAYLAND_DISPLAY':'wayland-1'}),\
+             patch.object(self.session,'swaync_running',return_value=False),patch.object(self.session,'command') as command:
+            self.session.performance(True)
+            calls=[c.args[0] for c in command.call_args_list]
+            self.assertIn(['mmsg','dispatch','reload_config'],calls)
+            self.assertFalse(any(args[0]=='swaync-client' for args in calls))
+            self.session.performance(False)
+            calls=[c.args[0] for c in command.call_args_list]
+            self.assertEqual(calls.count(['mmsg','dispatch','reload_config']),2)
+
     def test_screen_watcher_recovers_when_idle_process_exits(self):
         runtime=self.home/'runtime';runtime.mkdir()
         from unittest.mock import MagicMock

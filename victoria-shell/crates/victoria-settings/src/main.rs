@@ -9,6 +9,7 @@
 //!   victoria-settings --migrate        v1 → v2 of settings.json/quick.json
 
 mod apply;
+mod avatar;
 mod builder;
 mod editor;
 mod ui;
@@ -39,6 +40,11 @@ pub enum Update {
     Health(Vec<(bool, String, String)>),
     Thumb(String, Option<tiny_skia::Pixmap>),
     WallDone(std::result::Result<String, String>),
+    /// Round preview of the profile picture (None: there is none).
+    Avatar(Option<tiny_skia::Pixmap>),
+    /// A picture was chosen/removed (Ok(true)), cancelled (Ok(false)) or failed.
+    AvatarDone(std::result::Result<bool, String>),
+    Image(String, Option<tiny_skia::Pixmap>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -76,6 +82,15 @@ pub enum Act {
     Lock,
     LegacySetup,
     Wall(Wall),
+    /// Profile picture: choose…, remove, or one of `~/Pictures/Avatars`.
+    Avatar(AvatarOp),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AvatarOp {
+    Choose,
+    Remove,
+    Gallery(usize),
 }
 
 pub struct Options {
@@ -154,6 +169,12 @@ pub struct App {
     pub collectors: Vec<String>,
     pub shortcuts: Vec<(String, String)>,
     pub picker: Option<Picker>,
+    /// Profile picture preview, `~/Pictures/Avatars` and their thumbnails.
+    pub avatar: Option<Arc<tiny_skia::Pixmap>>,
+    pub avatars: Vec<PathBuf>,
+    pub images: HashMap<String, Arc<tiny_skia::Pixmap>>,
+    /// The file chooser is open: the window steps aside until it closes.
+    pub picking: bool,
     pub daemon: bool,
     pub tx: channel::Sender<Update>,
     pub exit: bool,
@@ -180,6 +201,10 @@ impl App {
             collectors: vec![],
             shortcuts: vec![],
             picker: None,
+            avatar: None,
+            avatars: vec![],
+            images: HashMap::new(),
+            picking: false,
             daemon,
             tx,
             exit: false,
@@ -227,8 +252,61 @@ impl App {
             return;
         }
         self.shortcuts = shortcuts(&self.ed.root);
+        self.load_avatar();
+        self.avatars = avatar::gallery();
+        let (tx, list) = (self.tx.clone(), self.avatars.clone());
+        thread::spawn(move || {
+            for (i, p) in list.iter().enumerate() {
+                if tx
+                    .send(Update::Image(format!("avatar:{i}"), avatar::thumb(p, 128)))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        });
         if self.tab == Tab::Health {
             self.run_health();
+        }
+    }
+
+    fn load_avatar(&self) {
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Update::Avatar(avatar::preview(192)));
+        });
+    }
+
+    fn avatar(&mut self, op: AvatarOp) {
+        if self.picking {
+            return;
+        }
+        let tx = self.tx.clone();
+        match op {
+            AvatarOp::Remove => {
+                let r = avatar::remove().map(|_| true);
+                self.update(Update::AvatarDone(r));
+            }
+            AvatarOp::Gallery(i) => {
+                let Some(p) = self.avatars.get(i).cloned() else {
+                    return;
+                };
+                thread::spawn(move || {
+                    let _ = tx.send(Update::AvatarDone(avatar::set(&p).map(|_| true)));
+                });
+            }
+            AvatarOp::Choose => {
+                self.picking = true;
+                self.status = "Choose a picture in the file chooser…".into();
+                thread::spawn(move || {
+                    let r = match avatar::pick() {
+                        Ok(Some(p)) => avatar::set(&p).map(|_| true),
+                        Ok(None) => Ok(false),
+                        Err(e) => Err(e),
+                    };
+                    let _ = tx.send(Update::AvatarDone(r));
+                });
+            }
         }
     }
 
@@ -349,6 +427,28 @@ impl App {
                 }
             }
             Update::Health(rows) => self.health = Some(rows),
+            Update::Avatar(p) => self.avatar = p.map(Arc::new),
+            Update::AvatarDone(r) => {
+                self.picking = false;
+                match r {
+                    Ok(true) => {
+                        self.error.clear();
+                        self.status = if avatar::exists() {
+                            "Profile picture updated".into()
+                        } else {
+                            "Profile picture removed".into()
+                        };
+                        self.avatar = None;
+                        self.load_avatar();
+                    }
+                    Ok(false) => self.status.clear(),
+                    Err(e) => self.error = e,
+                }
+            }
+            Update::Image(k, Some(p)) => {
+                self.images.insert(k, Arc::new(p));
+            }
+            Update::Image(_, None) => {}
             Update::Thumb(k, p) => {
                 if let (Some(pk), Some(p)) = (&mut self.picker, p) {
                     pk.thumbs.insert(k, Arc::new(p));
@@ -426,6 +526,7 @@ impl App {
                 }
             }
             Act::Apply => self.start_apply(false),
+            Act::Avatar(op) => self.avatar(op),
             Act::Discard => {
                 self.ed.discard();
                 self.b = Builder::default();

@@ -34,6 +34,28 @@ fn row(name: &str, sub: &str, target: &'static str, d: &Value, icons: (&str, &st
         }),
     ]
 }
+/// A glyph for the kind of device (headphones, HDMI, USB, built-in…).
+pub fn device_glyph(desc: &str, name: &str, mic: bool) -> &'static str {
+    let t = format!("{desc} {name}").to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    if mic {
+        if has(&["headset", "headphone"]) {
+            "\u{f02ce}"
+        } else if has(&["webcam", "camera", "cam "]) {
+            "\u{f0100}"
+        } else {
+            "\u{f036c}"
+        }
+    } else if has(&["headphone", "headset", "earbud", "airpods", "bluez"]) {
+        "\u{f02cb}"
+    } else if has(&["hdmi", "displayport", "monitor", "tv"]) {
+        "\u{f0379}"
+    } else if has(&["usb", "dac"]) {
+        "\u{f0553}"
+    } else {
+        "\u{f04c3}"
+    }
+}
 pub fn rows(m: &Model, r: &mut Rows) {
     let mic = m.view == "source";
     r.push(vec![
@@ -84,7 +106,7 @@ pub fn rows(m: &Model, r: &mut Rows) {
             ),
         )
         .kind(Kind::Item {
-            icon: icons.0.into(),
+            icon: device_glyph(desc, d["name"].as_str().unwrap_or(""), mic).into(),
             sub: if default {
                 "Default".into()
             } else {
@@ -114,6 +136,18 @@ pub fn rows(m: &Model, r: &mut Rows) {
             .or(s["name"].as_str())
             .unwrap_or("Stream");
         let sub = s["name"].as_str().filter(|n| *n != name).unwrap_or("");
-        r.push(row(name, sub, stream, s, ("\u{f0388}", "\u{f075f}")));
+        // The application's own icon, then a generic one.
+        let mut app = Cell::label("").kind(Kind::Item {
+            icon: "\u{f08c6}".into(),
+            sub: String::new(),
+        });
+        app = app.fixed(40.);
+        app.image = s["icon_name"]
+            .as_str()
+            .filter(|i| !i.is_empty())
+            .map(crate::icons::key);
+        let mut cells = vec![app];
+        cells.extend(row(name, sub, stream, s, ("\u{f0388}", "\u{f075f}")));
+        r.push(cells);
     }
 }

@@ -51,11 +51,31 @@ pub struct Stream {
     pub index: u32,
     pub name: String,
     pub app: String,
+    /// Theme icon of the application (`application.icon_name`, else the
+    /// binary name), for the mixer.
+    pub icon_name: String,
     pub device: u32,
     pub volume: f64,
     pub mute: bool,
     #[serde(skip)]
     pub channels: u8,
+}
+
+/// `application.icon_name`, `media.icon_name`, then the process binary.
+fn stream_icon(props: &libpulse_binding::proplist::Proplist) -> String {
+    icon_from(|k| props.get_str(k))
+}
+fn icon_from(get: impl Fn(&str) -> Option<String>) -> String {
+    [
+        "application.icon_name",
+        "media.icon_name",
+        "application.process.binary",
+    ]
+    .iter()
+    .filter_map(|k| get(k))
+    .map(|v| v.trim().to_owned())
+    .find(|v| !v.is_empty() && !v.contains('/') && v.len() <= 128)
+    .unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -346,6 +366,7 @@ impl AudioHandle {
                             index: i.index,
                             name: i.name.as_deref().unwrap_or("").to_owned(),
                             app: i.proplist.get_str("application.name").unwrap_or_default(),
+                            icon_name: stream_icon(&i.proplist),
                             device: i.sink,
                             volume: to_fraction(i.volume.avg()),
                             mute: i.mute,
@@ -371,6 +392,7 @@ impl AudioHandle {
                             index: i.index,
                             name: i.name.as_deref().unwrap_or("").to_owned(),
                             app,
+                            icon_name: stream_icon(&i.proplist),
                             device: i.source,
                             volume: to_fraction(i.volume.avg()),
                             mute: i.mute,
@@ -645,6 +667,31 @@ pub fn cancel_reconnect(app: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stream_icon_prefers_icon_name_then_binary() {
+        let props = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(a, _)| *a == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        assert_eq!(
+            icon_from(props(&[
+                ("application.icon_name", "firefox"),
+                ("application.process.binary", "firefox-bin")
+            ])),
+            "firefox"
+        );
+        assert_eq!(
+            icon_from(props(&[("application.process.binary", "mpv")])),
+            "mpv"
+        );
+        assert_eq!(icon_from(props(&[("application.icon_name", "/tmp/x")])), "");
+        assert_eq!(icon_from(props(&[])), "");
+    }
+
     use super::*;
 
     #[test]

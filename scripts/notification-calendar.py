@@ -62,6 +62,10 @@ def main(action='open'):
         return
     if not shutil.which('swaync-client'):
         raise SystemExit('swaync-client not found')
+    # swaync-client D-Bus-activates swaync, which steals notifications from the Rust bar.
+    if subprocess.run(['pgrep', '-u', str(os.getuid()), '-x', 'swaync'],
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+        return
     subprocess.run(['swaync-client', '-sw', '-R'], check=True, timeout=5)
     if action != 'refresh':
         subprocess.run(['swaync-client', '-sw', '-t' if action == 'open' else '-op'], check=True, timeout=5)

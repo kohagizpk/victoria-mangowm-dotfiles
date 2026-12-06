@@ -2,6 +2,7 @@ mod calendar;
 mod capture;
 mod clipboard;
 mod control;
+mod icons;
 mod launcher;
 mod media;
 mod mixer;
@@ -54,6 +55,10 @@ enum Action {
     None,
     Rpc(&'static str, Value, bool),
     Script(&'static str),
+    /// Run a victoria-action.sh toggle and keep the panel open (refreshes status).
+    Run(&'static str),
+    /// Switch the Wi-Fi radio or Bluetooth adapters on/off.
+    Radio(&'static str, bool),
     Power(&'static str, &'static str),
     Month(i32),
     Today,
@@ -128,6 +133,8 @@ struct Cell {
     active: bool,
     slider: Option<f64>,
     image: Option<String>,
+    /// Second action of a split tile (its chevron).
+    alt: Action,
     wide: bool,
     kind: Kind,
     /// Fixed logical width; `None` shares the free width.
@@ -144,6 +151,7 @@ impl Cell {
             active: false,
             slider: None,
             image: None,
+            alt: Action::None,
             wide: false,
             kind: Kind::Plain,
             width: None,
@@ -214,6 +222,8 @@ enum Update {
     Profiles(Option<(String, Vec<String>)>),
     Devices(u64, std::result::Result<Vec<control::Device>, String>),
     Status(control::Status),
+    Failed(String),
+    Rescan(&'static str),
     Position(String, i64),
     MenuChanged(String),
 }
@@ -233,6 +243,9 @@ struct Model {
     images: HashMap<String, Arc<tiny_skia::Pixmap>>,
     pending: HashSet<String>,
     thumbs: HashMap<u64, String>,
+    /// Theme icons: the worker and the pixel size each key was asked at.
+    icons: Option<icons::Loader>,
+    icon_px: HashMap<String, u32>,
     avatar: Option<String>,
     art: Option<(String, String)>,
     expanded: Option<&'static str>,
@@ -282,6 +295,8 @@ impl Model {
             images: Default::default(),
             pending: Default::default(),
             thumbs: Default::default(),
+            icons: None,
+            icon_px: Default::default(),
             avatar: None,
             art: None,
             expanded: None,
@@ -435,6 +450,21 @@ impl Model {
             });
         }
     }
+    /// Load the theme icons of the visible rows at `px` physical pixels.
+    fn visible_icons(&mut self, keys: &[String], px: u32) {
+        for key in keys {
+            if self.icon_px.get(key) == Some(&px) {
+                continue;
+            }
+            let Some(name) = key.strip_prefix("icon:") else {
+                continue;
+            };
+            self.icon_px.insert(key.clone(), px);
+            self.icons
+                .get_or_insert_with(|| icons::Loader::new(self.tx.clone()))
+                .request(key.clone(), name.to_owned(), px);
+        }
+    }
     fn media_state(&mut self) {
         if self.kind != PanelKind::Media {
             return;
@@ -563,6 +593,14 @@ impl Model {
             Update::Image(_, None) => {}
             Update::Profiles(v) => self.profiles = v,
             Update::Status(v) => self.status = v,
+            Update::Failed(e) => self.error = e,
+            Update::Rescan(kind) if self.expanded == Some(kind) => {
+                self.discovery.take();
+                self.generation += 1;
+                self.devices.clear();
+                self.scan_status = None;
+                self.discovery = Some(control::discover(kind, self.generation, self.tx.clone()));
+            }
             Update::Devices(g, r) if g == self.generation && self.expanded.is_some() => match r {
                 Ok(v) => {
                     self.devices = v;
@@ -602,6 +640,66 @@ impl Model {
                     .arg(s)
                     .spawn()?;
                 self.exit = true;
+            }
+            Action::Run(s) => {
+                // Optimistic flip; the real state follows when the script ends.
+                match s {
+                    "performance" => self.status.performance = !self.status.performance,
+                    "focus" => self.status.focus = !self.status.focus,
+                    _ => {}
+                }
+                let tx = self.tx.clone();
+                let mut cmd = Command::new(paths::scripts_dir().join("victoria-action.sh"));
+                cmd.arg(s).stdin(std::process::Stdio::null());
+                thread::spawn(move || {
+                    match cmd.output() {
+                        Ok(out) if !out.status.success() => {
+                            let msg = String::from_utf8_lossy(&out.stderr);
+                            let msg = msg.trim().lines().last().unwrap_or("").to_owned();
+                            let _ = tx.send(Update::Failed(if msg.is_empty() {
+                                format!("{s} failed")
+                            } else {
+                                msg
+                            }));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Update::Failed(format!("{s}: {e}")));
+                        }
+                        _ => {}
+                    }
+                    let _ = tx.send(Update::Status(control::status()));
+                });
+            }
+            Action::Radio(kind, on) => {
+                if kind == "Wi-Fi" {
+                    self.status.wifi = Some(on);
+                } else {
+                    self.status.bluetooth = Some(on);
+                }
+                if !on && self.expanded == Some(kind) {
+                    // Stops Bluetooth discovery / Wi-Fi scanning before the radio goes away.
+                    self.discovery.take();
+                    self.generation += 1;
+                    self.devices.clear();
+                    self.scan_status = None;
+                }
+                let tx = self.tx.clone();
+                let expanded = self.expanded == Some(kind);
+                thread::spawn(move || {
+                    let r = if kind == "Wi-Fi" {
+                        control::set_wifi_enabled(on)
+                    } else {
+                        control::set_bluetooth_powered(on)
+                    };
+                    if let Err(e) = r {
+                        let _ = tx.send(Update::Failed(e.to_string()));
+                    } else if on && expanded {
+                        // Give the radio a moment, then rescan the open list.
+                        thread::sleep(Duration::from_millis(600));
+                        let _ = tx.send(Update::Rescan(kind));
+                    }
+                    let _ = tx.send(Update::Status(control::status()));
+                });
             }
             Action::Power(label, op) => {
                 if self.confirmed(label) {
@@ -666,11 +764,26 @@ impl Model {
                 self.exit = true;
             }
             Action::NextProfile => {
-                if let Some((active, list)) = &self.profiles {
+                if let Some((active, list)) = &mut self.profiles {
                     if !list.is_empty() {
                         let i = list.iter().position(|p| p == active).map_or(0, |i| i + 1);
-                        control::profile(&list[i % list.len()])?;
-                        self.profiles = control::profiles();
+                        let next = list[i % list.len()].clone();
+                        let previous = std::mem::replace(active, next.clone());
+                        let tx = self.tx.clone();
+                        thread::spawn(move || {
+                            let result = control::profile(&next);
+                            if let Err(e) = &result {
+                                let _ = tx.send(Update::Failed(e.to_string()));
+                            }
+                            // Always the daemon's answer, also after a failure.
+                            let now = control::profiles();
+                            if result.is_ok() && now.as_ref().is_some_and(|(a, _)| *a == previous) {
+                                let _ = tx.send(Update::Failed(format!(
+                                    "Power profile is still {previous}"
+                                )));
+                            }
+                            let _ = tx.send(Update::Profiles(now));
+                        });
                     }
                 }
             }

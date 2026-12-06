@@ -27,6 +27,8 @@ const PLAYER_IFACE: &str = "org.mpris.MediaPlayer2.Player";
 pub struct Player {
     pub bus: String,
     pub identity: String,
+    /// `DesktopEntry` of the player: its `.desktop` id and usually its icon.
+    pub desktop_entry: String,
     pub status: String,
     pub title: String,
     pub artist: String,
@@ -166,11 +168,15 @@ async fn watch_player(conn: zbus::Connection, bus: String, players: Players, eve
         ..Player::default()
     };
     if let Ok(props) = get_all(&conn, &bus, "org.mpris.MediaPlayer2").await {
-        player.identity = props
-            .get("Identity")
-            .and_then(|v| v.try_clone().ok())
-            .and_then(|v| String::try_from(v).ok())
-            .unwrap_or_default();
+        let text = |key: &str| {
+            props
+                .get(key)
+                .and_then(|v| v.try_clone().ok())
+                .and_then(|v| String::try_from(v).ok())
+                .unwrap_or_default()
+        };
+        player.identity = text("Identity");
+        player.desktop_entry = text("DesktopEntry");
     }
     // Subscribe before reading so no change is lost in between.
     let rule = MatchRule::builder()

@@ -412,17 +412,11 @@ pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
                 }),
                 Module::Network => Some(match d.net.primary() {
                     Some((iface, addr)) => {
-                        let wireless = d
-                            .net_name
-                            .as_ref()
-                            .map(|n| n.wireless)
-                            .unwrap_or_else(|| iface.starts_with('w'));
-                        let icon = if wireless { "\u{f0928}" } else { "\u{f0200}" };
-                        let name = d
-                            .net_name
-                            .as_ref()
-                            .map(|n| n.name.clone())
-                            .unwrap_or_else(|| iface.clone());
+                        let (icon, name) = network_label(
+                            d.net.wireless(&iface),
+                            d.net_name.as_ref().filter(|n| n.iface == iface),
+                            &iface,
+                        );
                         // Name only by default; rates/IP need an explicit format.
                         let text = match fmt {
                             Some(f) => victoria_common::config::render_template(f, |k| {
@@ -863,14 +857,19 @@ fn paint_chip(
         ChipKind::Tags(tags) => {
             for (k, (idx, look)) in tags.iter().enumerate() {
                 let cx = x as f32 + k as f32 * TAG_CELL as f32;
-                // Four unmistakable states on any palette (pure black too):
-                // filled accent pill, filled urgent pill, full-fg number with
-                // an accent dot (has windows) and a faint number (empty).
-                let (pill, fgc, bold) = match look {
-                    TagLook::Active => (Some(p.accent.color(1.0)), p.bg.color(1.0), true),
-                    TagLook::Urgent => (Some(p.urgent.color(1.0)), p.bg.color(1.0), true),
-                    TagLook::Occupied => (None, p.fg.color(1.0), true),
-                    TagLook::Empty => (None, p.fg.color(0.35), false),
+                let style = tag_style(*look);
+                let pill = style.pill.map(|(accent, a)| {
+                    let base = match accent {
+                        TagFill::Accent => p.accent,
+                        TagFill::Urgent => p.urgent,
+                        TagFill::Fg => p.fg,
+                    };
+                    base.color(a)
+                });
+                let fgc = if style.on_pill {
+                    p.bg.color(1.0)
+                } else {
+                    p.fg.color(style.fg_alpha)
                 };
                 if let Some(c) = pill {
                     canvas.fill_rounded(
@@ -883,14 +882,10 @@ fn paint_chip(
                     );
                 }
                 let label = idx.to_string();
-                let shaped = text.shape(&label, FONT_PX * s, bold);
+                let shaped = text.shape(&label, FONT_PX * s, style.bold);
+                // Always vertically centred: no dot under occupied tags.
                 let tx = cx * s + ((TAG_CELL as f32 * s) - shaped.width) / 2.0;
-                let ty = (h * s - shaped.height) / 2.0
-                    - if *look == TagLook::Occupied {
-                        2.0 * s
-                    } else {
-                        0.0
-                    };
+                let ty = (h * s - shaped.height) / 2.0;
                 text.draw(
                     &mut canvas.pixmap,
                     canvas.region,
@@ -899,17 +894,6 @@ fn paint_chip(
                     ty.round(),
                     fgc,
                 );
-                if *look == TagLook::Occupied {
-                    let dot = 4.0;
-                    canvas.fill_rounded(
-                        (cx + (TAG_CELL as f32 - dot) / 2.0) * s,
-                        (h - 7.5) * s,
-                        dot * s,
-                        dot * s,
-                        dot / 2.0 * s,
-                        p.accent.color(1.0),
-                    );
-                }
             }
         }
         ChipKind::Tray(items) => {
@@ -1725,9 +1709,109 @@ sctk::delegate_shm!(App);
 sctk::delegate_registry!(App);
 victoria_ui::delegate_scale!(App);
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum TagFill {
+    Accent,
+    Urgent,
+    Fg,
+}
+/// How one workspace number is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TagStyle {
+    pill: Option<(TagFill, f32)>,
+    /// Number in `bg` on a solid pill.
+    on_pill: bool,
+    fg_alpha: f32,
+    bold: bool,
+}
+/// Four unmistakable states on any palette, without dots: solid accent pill
+/// (active), solid urgent pill, bold full-fg number on a faint pill
+/// (occupied) and a dim number (empty).
+fn tag_style(look: TagLook) -> TagStyle {
+    match look {
+        TagLook::Active => TagStyle {
+            pill: Some((TagFill::Accent, 1.0)),
+            on_pill: true,
+            fg_alpha: 1.0,
+            bold: true,
+        },
+        TagLook::Urgent => TagStyle {
+            pill: Some((TagFill::Urgent, 1.0)),
+            on_pill: true,
+            fg_alpha: 1.0,
+            bold: true,
+        },
+        TagLook::Occupied => TagStyle {
+            pill: Some((TagFill::Fg, 0.08)),
+            on_pill: false,
+            fg_alpha: 1.0,
+            bold: true,
+        },
+        TagLook::Empty => TagStyle {
+            pill: None,
+            on_pill: false,
+            fg_alpha: 0.32,
+            bold: false,
+        },
+    }
+}
+
+/// Icon and text of the network chip: on a cable (also a bridge over the
+/// NIC) it says "Wired", never a Wi-Fi SSID that happens to be up as well.
+fn network_label(
+    wireless: bool,
+    nm: Option<&crate::nm::NetName>,
+    iface: &str,
+) -> (&'static str, String) {
+    if wireless {
+        (
+            "\u{f0928}",
+            nm.map(|n| n.name.clone())
+                .unwrap_or_else(|| iface.to_owned()),
+        )
+    } else {
+        ("\u{f0200}", "Wired".to_owned())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn occupied_tags_have_no_dot_and_stay_distinct() {
+        let occupied = tag_style(TagLook::Occupied);
+        let empty = tag_style(TagLook::Empty);
+        assert!(occupied.bold && occupied.fg_alpha == 1.0 && !occupied.on_pill);
+        assert!(matches!(occupied.pill, Some((TagFill::Fg, a)) if a < 0.15));
+        assert!(!empty.bold && empty.pill.is_none() && empty.fg_alpha < 0.4);
+        assert_eq!(
+            tag_style(TagLook::Active).pill,
+            Some((TagFill::Accent, 1.0))
+        );
+        assert_eq!(
+            tag_style(TagLook::Urgent).pill,
+            Some((TagFill::Urgent, 1.0))
+        );
+    }
+
+    #[test]
+    fn wired_network_never_shows_an_ssid() {
+        let wifi = crate::nm::NetName {
+            iface: "wlan0".into(),
+            name: "RosaMaria 5G".into(),
+            wireless: true,
+        };
+        assert_eq!(
+            network_label(false, None, "br0"),
+            ("\u{f0200}", "Wired".into())
+        );
+        assert_eq!(
+            network_label(true, Some(&wifi), "wlan0"),
+            ("\u{f0928}", "RosaMaria 5G".into())
+        );
+        assert_eq!(network_label(true, None, "wlan0").1, "wlan0");
+    }
 
     #[test]
     fn palette_from_css() {
