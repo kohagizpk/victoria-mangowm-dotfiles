@@ -303,6 +303,37 @@ fn memory_label(total_kb: u64, avail_kb: u64) -> String {
     format!("\u{efc5} {:.1}GB", used_gb)
 }
 
+const MPRIS_MAX_CHARS: usize = 32;
+const FOCUS_MAX_CHARS: usize = 36;
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    let clean = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if clean.chars().count() <= max {
+        return clean;
+    }
+    if max <= 1 {
+        return "…".into();
+    }
+    let prefix: String = clean.chars().take(max - 1).collect();
+    format!("{}…", prefix.trim_end())
+}
+
+fn mpris_label(icon: &str, artist: &str, title: &str) -> String {
+    let raw = if artist.trim().is_empty() {
+        title.to_owned()
+    } else if title.trim().is_empty() {
+        artist.to_owned()
+    } else {
+        format!("{artist} – {title}")
+    };
+    let body = truncate_chars(&raw, MPRIS_MAX_CHARS);
+    if body.is_empty() {
+        icon.to_owned()
+    } else {
+        format!("{icon} {body}")
+    }
+}
+
 /// Build the chips of one output from the shared state.
 pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
     let p = &app.palette;
@@ -465,17 +496,13 @@ pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
                         .mango
                         .monitor(output)
                         .and_then(|m| m.active_client.as_ref())
-                        .map(|c| c.title.clone())
+                        .map(|c| truncate_chars(&c.title, FOCUS_MAX_CHARS))
                         .unwrap_or_default();
                     (!title.is_empty()).then(|| text_chip(chip, title, p.fg, None, false))
                 }
                 Module::Mpris => crate::media::active_player(&app.media).map(|pl| {
                     let icon = if pl.playing() { "\u{f04b}" } else { "\u{f04c}" };
-                    let text = if pl.artist.is_empty() {
-                        format!("{icon} {}", pl.title)
-                    } else {
-                        format!("{icon} {} – {}", pl.artist, pl.title)
-                    };
+                    let text = mpris_label(icon, &pl.artist, &pl.title);
                     text_chip(
                         chip,
                         text,
@@ -1847,5 +1874,26 @@ mod tests {
         assert_eq!(memory_label(16_777_216, 12_582_912), "\u{efc5} 4.0GB");
         assert_eq!(memory_label(16_000_000, 11_596_000), "\u{efc5} 4.2GB");
         assert_eq!(memory_label(1_000, 2_000), "\u{efc5} 0.0GB");
+    }
+
+    #[test]
+    fn mpris_and_focus_titles_are_truncated_safely() {
+        assert_eq!(truncate_chars("Curto", 10), "Curto");
+        assert_eq!(
+            truncate_chars("Música   com\nquebra", 32),
+            "Música com quebra"
+        );
+        let long = mpris_label(
+            "\u{f04b}",
+            "Steve614b",
+            "If You See Me Use Ubuntu (Too Late I've Already Deleted Windows) Extended",
+        );
+        assert!(long.ends_with('…'));
+        // Icon + space + at most MPRIS_MAX_CHARS chars.
+        assert!(long.chars().count() <= MPRIS_MAX_CHARS + 2);
+        assert_eq!(
+            mpris_label("\u{f04c}", "", "Só título com acentuação"),
+            "\u{f04c} Só título com acentuação"
+        );
     }
 }
