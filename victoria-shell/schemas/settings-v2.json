@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [ "schema_version", "bar_layout" ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "font_size": {
+      "type": "integer",
+      "default": 12,
+      "minimum": 0
+    },
+    "gaps": {
+      "type": "integer",
+      "default": 8,
+      "minimum": 0
+    },
+    "border": {
+      "type": "integer",
+      "default": 2,
+      "minimum": 0
+    },
+    "radius": {
+      "type": "integer",
+      "default": 16,
+      "minimum": 0
+    },
+    "opacity": {
+      "type": "number",
+      "default": 0.94,
+      "minimum": 0,
+      "maximum": 1
+    },
+    "animations": {
+      "type": "boolean",
+      "default": true
+    },
+    "blur": {
+      "type": "boolean",
+      "default": false
+    },
+    "bar_position": {
+      "type": "string",
+      "default": "top",
+      "enum": [ "top", "bottom" ]
+    },
+    "color_mode": {
+      "type": "string",
+      "default": "wallpaper",
+      "enum": [ "fixed", "wallpaper" ]
+    },
+    "accent": {
+      "type": "string",
+      "default": "#B9413E",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "shadows": {
+      "type": "boolean",
+      "default": true
+    },
+    "animation_speed": {
+      "type": "string",
+      "default": "normal",
+      "enum": [ "fast", "normal", "relaxed" ]
+    },
+    "cursor_size": {
+      "type": "integer",
+      "default": 24,
+      "minimum": 0
+    },
+    "focus_follows_mouse": {
+      "type": "boolean",
+      "default": true
+    },
+    "natural_scroll": {
+      "type": "boolean",
+      "default": false
+    },
+    "tap_to_click": {
+      "type": "boolean",
+      "default": true
+    },
+    "bar_margin": {
+      "type": "integer",
+      "default": 0,
+      "minimum": 0
+    },
+    "show_stats": {
+      "type": "boolean",
+      "default": true
+    },
+    "show_media": {
+      "type": "boolean",
+      "default": false
+    },
+    "show_visualizer": {
+      "type": "boolean",
+      "default": true
+    },
+    "show_tray": {
+      "type": "boolean",
+      "default": true
+    },
+    "clock_seconds": {
+      "type": "boolean",
+      "default": true
+    },
+    "clock_24h": {
+      "type": "boolean",
+      "default": true
+    },
+    "notification_position": {
+      "type": "string",
+      "default": "top-right",
+      "enum": [ "top-right", "top-left", "bottom-left", "bottom-right" ]
+    },
+    "notification_timeout": {
+      "type": "integer",
+      "default": 3,
+      "minimum": 0
+    },
+    "notification_width": {
+      "type": "integer",
+      "default": 300,
+      "minimum": 0
+    },
+    "notification_images": {
+      "type": "boolean",
+      "default": true
+    },
+    "idle_enabled": {
+      "type": "boolean",
+      "default": false
+    },
+    "idle_lock_minutes": {
+      "type": "integer",
+      "default": 10,
+      "minimum": 0
+    },
+    "idle_screen_minutes": {
+      "type": "integer",
+      "default": 15,
+      "minimum": 0
+    },
+    "idle_suspend_minutes": {
+      "type": "integer",
+      "default": 0,
+      "minimum": 0
+    },
+    "repeat_rate": {
+      "type": "integer",
+      "default": 25,
+      "minimum": 0
+    },
+    "repeat_delay": {
+      "type": "integer",
+      "default": 600,
+      "minimum": 0
+    },
+    "date_format": {
+      "type": "string",
+      "default": "dmy",
+      "enum": [ "dmy", "mdy", "ymd" ]
+    },
+    "enable_mpris": {
+      "type": "boolean",
+      "default": false
+    },
+    "bar_layout": {
+      "type": "object",
+      "required": [ "left", "center", "right" ],
+      "properties": {
+        "left": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/chip"
+          }
+        },
+        "center": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/chip"
+          }
+        },
+        "right": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/chip"
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "chip": {
+      "type": "object",
+      "required": [ "id", "module" ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]{1,48}$"
+        },
+        "module": {
+          "enum": [
+            "tags",
+            "mic",
+            "audio",
+            "cpu",
+            "memory",
+            "temperature",
+            "network",
+            "battery",
+            "keyboard",
+            "mpris",
+            "cava",
+            "clock",
+            "weather",
+            "recording",
+            "notifications",
+            "focus",
+            "tray",
+            "control_center",
+            "settings",
+            "power",
+            "separator"
+          ]
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "options": {
+          "type": "object",
+          "properties": {
+            "tooltip": {
+              "type": "boolean"
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 512
+            },
+            "format": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "style": {
+              "enum": [ "line", "space" ]
+            },
+            "interval_ms": {
+              "type": "integer",
+              "minimum": 50,
+              "maximum": 86400000
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

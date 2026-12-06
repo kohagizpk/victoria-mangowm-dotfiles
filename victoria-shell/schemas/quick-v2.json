@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [ "schema_version" ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "nightLight": {
+      "type": "boolean",
+      "default": false
+    },
+    "nightTemp": {
+      "type": "integer",
+      "default": 3800,
+      "minimum": 1000,
+      "maximum": 10000
+    },
+    "dnd": {
+      "type": "boolean",
+      "default": true
+    },
+    "nightMode": {
+      "type": "string",
+      "default": "always"
+    },
+    "nightStart": {
+      "type": "string",
+      "default": "20:00",
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+    },
+    "nightEnd": {
+      "type": "string",
+      "default": "07:00",
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+    },
+    "wallRotate": {
+      "type": "boolean",
+      "default": false
+    },
+    "wallInterval": {
+      "type": "integer",
+      "default": 30,
+      "minimum": 1
+    },
+    "weatherOn": {
+      "type": "boolean",
+      "default": false
+    },
+    "weatherCity": {
+      "type": "string",
+      "default": "",
+      "maxLength": 100
+    }
+  },
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "required": [ "weatherOn" ],
+        "properties": {
+          "weatherOn": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [ "weatherCity" ],
+        "properties": {
+          "weatherCity": {
+            "pattern": "\\S"
+          }
+        }
+      }
+    }
+  ]
+}

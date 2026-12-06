@@ -1,0 +1,12 @@
+{
+  "nightLight": false,
+  "nightTemp": 3800,
+  "dnd": true,
+  "nightMode": "always",
+  "nightStart": "20:00",
+  "nightEnd": "07:00",
+  "wallRotate": false,
+  "wallInterval": 30,
+  "weatherOn": true,
+  "weatherCity": ""
+}

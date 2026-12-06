@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/victoria-common",
+    "crates/victoria-ui",
+    "crates/victoria-ctl",
+    "crates/victoria-daemon",
+]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.80"
+
+[workspace.dependencies]
+victoria-common = { path = "crates/victoria-common" }
+victoria-ui = { path = "crates/victoria-ui" }
+# Wayland stack: wayland-client, wayland-protocols(-wlr), calloop and
+# calloop-wayland-source are taken from smithay_client_toolkit::reexports so
+# the graph holds exactly one copy of each.
+smithay-client-toolkit = { version = "0.19.2", default-features = false, features = ["calloop"] }
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+cosmic-text = { version = "0.12.1", default-features = false, features = ["std", "swash"] }
+# Already pulled in by cosmic-text ("std"); used only to cap its global pool.
+rayon = { version = "1.10", default-features = false }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", default-features = false, features = ["rt", "time", "sync", "macros"] }
+serde = { version = "1.0.219", features = ["derive"] }
+serde_json = { version = "1.0.140", features = ["preserve_order"] }
+rustix = { version = "1.1", features = ["fs", "net", "process", "time"] }
+regex = { version = "1.11.1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
+libpulse-binding = { version = "2.28.1", default-features = false }
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+strip = true
+panic = "abort"
+codegen-units = 1
+opt-level = 3

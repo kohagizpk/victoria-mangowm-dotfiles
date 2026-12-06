@@ -1,0 +1,13 @@
+[package]
+name = "victoria-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+smithay-client-toolkit.workspace = true
+tiny-skia.workspace = true
+cosmic-text.workspace = true
+victoria-common.workspace = true
+rayon.workspace = true

@@ -1,0 +1,172 @@
+{
+  "clients": [
+    {
+      "id": 52,
+      "pid": 7657,
+      "title": "Terminal",
+      "appid": "kitty",
+      "monitor": "DP-3",
+      "tags": [
+        1
+      ],
+      "is_xwayland": false,
+      "is_visible": true,
+      "is_focused": true,
+      "is_fullscreen": false,
+      "is_floating": false,
+      "is_maximized": false,
+      "is_global": false,
+      "is_overlay": false,
+      "is_minimized": false,
+      "is_urgent": false,
+      "x": 1930,
+      "y": 36,
+      "width": 1052,
+      "height": 1036
+    },
+    {
+      "id": 56,
+      "pid": 12247,
+      "title": "Chat - Discord",
+      "appid": "discord",
+      "monitor": "DP-3",
+      "tags": [
+        1
+      ],
+      "is_xwayland": false,
+      "is_visible": true,
+      "is_focused": false,
+      "is_fullscreen": false,
+      "is_floating": false,
+      "is_maximized": false,
+      "is_global": false,
+      "is_overlay": false,
+      "is_minimized": false,
+      "is_urgent": false,
+      "x": 2990,
+      "y": 36,
+      "width": 844,
+      "height": 1036
+    },
+    {
+      "id": 2,
+      "pid": 1221,
+      "title": "Inbox - Helium",
+      "appid": "helium",
+      "monitor": "DP-1",
+      "tags": [
+        1
+      ],
+      "is_xwayland": false,
+      "is_visible": true,
+      "is_focused": false,
+      "is_fullscreen": false,
+      "is_floating": false,
+      "is_maximized": false,
+      "is_global": false,
+      "is_overlay": false,
+      "is_minimized": false,
+      "is_urgent": false,
+      "x": 8,
+      "y": 36,
+      "width": 1904,
+      "height": 1036
+    },
+    {
+      "id": 44,
+      "pid": 3278,
+      "title": "Editor",
+      "appid": "code",
+      "monitor": "DP-1",
+      "tags": [
+        2
+      ],
+      "is_xwayland": false,
+      "is_visible": true,
+      "is_focused": false,
+      "is_fullscreen": false,
+      "is_floating": false,
+      "is_maximized": false,
+      "is_global": false,
+      "is_overlay": false,
+      "is_minimized": false,
+      "is_urgent": false,
+      "x": 8,
+      "y": 36,
+      "width": 1904,
+      "height": 1036
+    },
+    {
+      "id": 8,
+      "pid": 3803,
+      "title": "Music",
+      "appid": "Spotify",
+      "monitor": "DP-3",
+      "tags": [
+        2
+      ],
+      "is_xwayland": false,
+      "is_visible": true,
+      "is_focused": false,
+      "is_fullscreen": false,
+      "is_floating": false,
+      "is_maximized": false,
+      "is_global": false,
+      "is_overlay": false,
+      "is_minimized": false,
+      "is_urgent": false,
+      "x": 1930,
+      "y": 36,
+      "width": 1904,
+      "height": 1036
+    },
+    {
+      "id": 61,
+      "pid": 1221,
+      "title": "Sign in - Google Accounts",
+      "appid": "helium",
+      "monitor": "DP-1",
+      "tags": [
+        1
+      ],
+      "is_xwayland": false,
+      "is_visible": true,
+      "is_focused": false,
+      "is_fullscreen": false,
+      "is_floating": true,
+      "is_maximized": false,
+      "is_global": false,
+      "is_overlay": false,
+      "is_minimized": false,
+      "is_urgent": false,
+      "x": 700,
+      "y": 200,
+      "width": 520,
+      "height": 680
+    },
+    {
+      "id": 63,
+      "pid": 1221,
+      "title": "Picture-in-Picture",
+      "appid": "helium",
+      "monitor": "DP-3",
+      "tags": [
+        1
+      ],
+      "is_xwayland": false,
+      "is_visible": true,
+      "is_focused": false,
+      "is_fullscreen": false,
+      "is_floating": true,
+      "is_maximized": false,
+      "is_global": true,
+      "is_overlay": true,
+      "is_minimized": false,
+      "is_urgent": false,
+      "x": 3264,
+      "y": 749,
+      "width": 560,
+      "height": 315
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+[package]
+name = "victoria-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "victoria-daemon"
+path = "src/main.rs"
+
+[dependencies]
+victoria-common.workspace = true
+victoria-ui.workspace = true
+smithay-client-toolkit.workspace = true
+tiny-skia = { workspace = true, features = ["png-format"] }
+futures-lite = { version = "2", default-features = false, features = ["std"] }
+zbus.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustix.workspace = true
+regex.workspace = true
+libpulse-binding.workspace = true
+libc.workspace = true

@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://victoria.local/schemas/ipc-v1.json",
+  "title": "Victoria control socket, protocol 1 (NDJSON, one message per LF-terminated line, at most 65536 bytes)",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" },
+    { "$ref": "#/$defs/event" }
+  ],
+  "$defs": {
+    "topic": {
+      "enum": [ "bar", "monitors", "clients", "audio", "notifications", "tray", "media", "quick", "config", "capture", "session" ]
+    },
+    "topics": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/topic" },
+      "minItems": 1,
+      "maxItems": 11
+    },
+    "shortString": { "type": "string", "maxLength": 256 },
+    "audioTarget": { "enum": [ "sink", "source", "sink_input", "source_output" ] },
+    "audioId": {
+      "oneOf": [
+        { "enum": [ "default", "@default" ] },
+        { "type": "integer", "minimum": 0, "maximum": 4294967295 }
+      ]
+    },
+    "request": {
+      "type": "object",
+      "required": [ "v", "id", "op" ],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "const": 1 },
+        "id": { "type": "integer", "minimum": 1 },
+        "op": { "type": "string" },
+        "args": { "type": "object" }
+      },
+      "allOf": [
+        { "if": { "properties": { "op": { "const": "hello" } } }, "then": { "properties": { "args": {
+          "properties": { "display": { "$ref": "#/$defs/shortString" }, "role": { "$ref": "#/$defs/shortString" } } } } } },
+        { "if": { "properties": { "op": { "enum": [ "get", "subscribe", "unsubscribe" ] } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "topics" ], "properties": { "topics": { "$ref": "#/$defs/topics" } } } } } },
+        { "if": { "properties": { "op": { "const": "config.validate" } } }, "then": { "properties": { "args": {
+          "properties": { "settings": { "type": [ "object", "null" ] }, "quick": { "type": [ "object", "null" ] } } } } } },
+        { "if": { "properties": { "op": { "const": "config.apply" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "base_revision" ],
+          "properties": { "base_revision": { "type": "integer", "minimum": 0 }, "settings": { "type": [ "object", "null" ] }, "quick": { "type": [ "object", "null" ] } } } } } },
+        { "if": { "properties": { "op": { "const": "panel.open" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "kind" ],
+          "properties": {
+            "kind": { "enum": [ "control", "mixer", "calendar", "tray", "media", "launcher", "clipboard", "wallpaper", "settings" ] },
+            "output": { "type": [ "string", "null" ], "maxLength": 256 },
+            "anchor": { "type": [ "array", "null" ], "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 } } } } } },
+        { "if": { "properties": { "op": { "const": "panel.close" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "kind" ], "properties": { "kind": { "type": "string" } } } } } },
+        { "if": { "properties": { "op": { "const": "session.action" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "action" ],
+          "properties": { "action": { "enum": [ "lock", "logout-confirm", "suspend", "screen-off", "screen-on", "idle-restart" ] } } } } } },
+        { "if": { "properties": { "op": { "const": "session.switch" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "backend" ], "properties": { "backend": { "enum": [ "rust", "quickshell", "waybar" ] } } } } } },
+        { "if": { "properties": { "op": { "const": "audio.set" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "target", "value" ],
+          "properties": { "target": { "$ref": "#/$defs/audioTarget" }, "id": { "$ref": "#/$defs/audioId" }, "value": { "type": "number", "minimum": 0, "maximum": 1 } } } } } },
+        { "if": { "properties": { "op": { "const": "audio.mute" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "target", "on" ],
+          "properties": { "target": { "$ref": "#/$defs/audioTarget" }, "id": { "$ref": "#/$defs/audioId" }, "on": { "type": "boolean" } } } } } },
+        { "if": { "properties": { "op": { "const": "audio.default" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "target", "id" ],
+          "properties": { "target": { "enum": [ "sink", "source" ] }, "id": { "type": "integer", "minimum": 0 } } } } } },
+        { "if": { "properties": { "op": { "const": "quick.set" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "key", "value" ],
+          "properties": { "key": { "enum": [ "nightLight", "nightTemp", "dnd", "nightMode", "nightStart", "nightEnd", "wallRotate", "wallInterval", "weatherOn", "weatherCity" ] } } } } } },
+        { "if": { "properties": { "op": { "const": "media.action" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "action" ],
+          "properties": {
+            "action": { "enum": [ "play-pause", "play_pause", "toggle", "play", "pause", "next", "previous" ] },
+            "player": { "type": [ "string", "null" ], "pattern": "^[A-Za-z0-9_.:/-]{1,200}$" } } } } } },
+        { "if": { "properties": { "op": { "const": "tag.action" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "output", "index", "action" ],
+          "properties": {
+            "output": { "type": "string", "pattern": "^[A-Za-z0-9_.:/-]{1,64}$" },
+            "index": { "type": "integer", "minimum": 1, "maximum": 9 },
+            "action": { "enum": [ "view", "toggle" ] } } } } } },
+        { "if": { "properties": { "op": { "const": "notification.action" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "id", "key" ], "properties": { "id": { "type": "integer", "minimum": 0, "maximum": 4294967295 }, "key": { "type": "string" } } } } } },
+        { "if": { "properties": { "op": { "const": "notification.close" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "id" ], "properties": { "id": { "type": "integer", "minimum": 0, "maximum": 4294967295 } } } } } },
+        { "if": { "properties": { "op": { "const": "tray.menu" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "service", "path", "event" ],
+          "properties": {
+            "service": { "type": "string", "maxLength": 255 },
+            "path": { "type": "string", "pattern": "^/", "maxLength": 255 },
+            "item": { "type": "integer" },
+            "event": { "enum": [ "clicked", "hovered", "opened", "closed", "about-to-show", "layout" ] } } } } } },
+        { "if": { "properties": { "op": { "const": "osd.show" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "kind", "value" ],
+          "properties": {
+            "kind": { "enum": [ "volume", "mic", "brightness", "layout" ] },
+            "value": { "type": "number" },
+            "output": { "type": [ "string", "null" ], "maxLength": 256 } } } } } },
+        { "if": { "properties": { "op": { "const": "capture.action" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "kind" ], "properties": { "kind": { "enum": [ "region", "screen", "record-start", "record-stop" ] } } } } } },
+        { "if": { "properties": { "op": { "const": "service.lease" } } }, "then": { "required": [ "args" ], "properties": { "args": {
+          "required": [ "topic", "on" ], "properties": { "topic": { "$ref": "#/$defs/topic" }, "on": { "type": "boolean" } } } } } }
+      ]
+    },
+    "errorCode": {
+      "description": "victoria-ctl exit status: invalid/too_large 2, unsupported 3, conflict/busy 4, unavailable/denied/timeout 5",
+      "enum": [ "invalid", "unsupported", "busy", "conflict", "unavailable", "denied", "timeout", "too_large" ]
+    },
+    "error": {
+      "type": "object",
+      "required": [ "code", "message" ],
+      "properties": {
+        "code": { "$ref": "#/$defs/errorCode" },
+        "message": { "type": "string" },
+        "revision": { "type": "integer", "description": "conflict: the current configuration revision" },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [ "pointer", "message" ],
+            "properties": { "pointer": { "type": "string", "description": "RFC 6901 JSON Pointer" }, "message": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "response": {
+      "type": "object",
+      "required": [ "v", "id", "ok" ],
+      "properties": {
+        "v": { "const": 1 },
+        "id": { "type": "integer", "minimum": 0, "description": "0 when the request id could not be read" },
+        "ok": { "type": "boolean" },
+        "result": {},
+        "error": { "$ref": "#/$defs/error" }
+      },
+      "if": { "properties": { "ok": { "const": true } } },
+      "then": { "required": [ "result" ], "not": { "required": [ "error" ] } },
+      "else": { "required": [ "error" ], "not": { "required": [ "result" ] } }
+    },
+    "event": {
+      "type": "object",
+      "required": [ "v", "event", "seq", "epoch" ],
+      "properties": {
+        "v": { "const": 1 },
+        "event": {
+          "description": "A topic name, or resync: the client queue overflowed; take a new snapshot",
+          "anyOf": [ { "$ref": "#/$defs/topic" }, { "const": "resync" } ]
+        },
+        "seq": { "type": "integer", "minimum": 0 },
+        "epoch": { "type": "string", "description": "Changes when the daemon restarts; seq is only ordered within one epoch" },
+        "data": {}
+      }
+    }
+  }
+}

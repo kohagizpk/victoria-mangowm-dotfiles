@@ -1,0 +1,78 @@
+{
+  "monitors": [
+    {
+      "name": "DP-3",
+      "active": true,
+      "is_hdr": false,
+      "is_vrr": false,
+      "x": 1920,
+      "y": 0,
+      "width": 1920,
+      "height": 1080,
+      "scale": 1,
+      "transform": "normal",
+      "layout_index": 0,
+      "layout_symbol": "T",
+      "tag_num": 9,
+      "hide_clients": 0,
+      "tags": [
+        {"index": 1, "is_active": true, "is_urgent": false, "layout": "T", "client_count": 2},
+        {"index": 2, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 1},
+        {"index": 3, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 4, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 5, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 6, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 7, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 8, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 9, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0}
+      ],
+      "active_tags": [
+        1
+      ],
+      "active_client": {
+        "id": 52,
+        "title": "Terminal",
+        "appid": "kitty"
+      },
+      "keymode": "default",
+      "keyboardlayout": "English (US, intl., with dead keys)"
+    },
+    {
+      "name": "DP-1",
+      "active": false,
+      "is_hdr": false,
+      "is_vrr": false,
+      "x": 0,
+      "y": 0,
+      "width": 1920,
+      "height": 1080,
+      "scale": 1.3333330154418945,
+      "transform": "normal",
+      "layout_index": 0,
+      "layout_symbol": "T",
+      "tag_num": 9,
+      "hide_clients": 0,
+      "tags": [
+        {"index": 1, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 1},
+        {"index": 2, "is_active": true, "is_urgent": false, "layout": "T", "client_count": 1},
+        {"index": 3, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 4, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 5, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 6, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 7, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 8, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0},
+        {"index": 9, "is_active": false, "is_urgent": false, "layout": "T", "client_count": 0}
+      ],
+      "active_tags": [
+        2
+      ],
+      "active_client": {
+        "id": 44,
+        "title": "Editor",
+        "appid": "code"
+      },
+      "keymode": "default",
+      "keyboardlayout": "English (US, intl., with dead keys)"
+    }
+  ]
+}
