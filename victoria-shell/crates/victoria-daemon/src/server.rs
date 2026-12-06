@@ -634,7 +634,11 @@ fn dispatch(app: &mut App, r: Responder, op: Op) -> Answer {
             base_revision,
             settings,
             quick,
-        } => Some((r, crate::config::apply(app, base_revision, settings, quick))),
+            generation,
+        } => Some((
+            r,
+            crate::config::apply(app, base_revision, settings, quick, generation.as_deref()),
+        )),
         Op::ConfigReload => Some((r, crate::config::reload(app))),
         Op::QuickSet { key, value } => Some((r, crate::config::quick_set(app, &key, value))),
         Op::PanelOpen {
@@ -771,9 +775,6 @@ pub fn open_panel(
     seat: Option<&str>,
     view: Option<&str>,
 ) -> Result<Value, ErrorBody> {
-    if matches!(kind, ipc::PanelKind::Settings | ipc::PanelKind::Wallpaper) {
-        return Err(ErrorBody::new(ErrorCode::Unsupported, "legacy panel"));
-    }
     if app.wl.is_none() {
         return Err(ErrorBody::new(
             ErrorCode::Unsupported,
@@ -793,10 +794,28 @@ pub fn open_panel(
     }) {
         return Ok(json!({"pid":pid,"existing":true}));
     }
+    // Settings and the wallpaper picker are victoria-settings (package 3D);
+    // without it installed they stay with the legacy tools (exit 3).
+    let settings = matches!(kind, ipc::PanelKind::Settings | ipc::PanelKind::Wallpaper);
     let exe = std::env::current_exe()
         .map_err(|e| ErrorBody::new(ErrorCode::Unavailable, e.to_string()))?
-        .with_file_name("victoria-panels");
-    let mut argv = vec![exe.to_string_lossy().into_owned(), kind.as_str().into()];
+        .with_file_name(if settings {
+            "victoria-settings"
+        } else {
+            "victoria-panels"
+        });
+    if settings && !exe.is_file() {
+        return Err(ErrorBody::new(
+            ErrorCode::Unsupported,
+            "victoria-settings is not installed",
+        ));
+    }
+    let mut argv = vec![exe.to_string_lossy().into_owned()];
+    match kind {
+        ipc::PanelKind::Settings => {}
+        ipc::PanelKind::Wallpaper => argv.push("--wallpaper".into()),
+        _ => argv.push(kind.as_str().into()),
+    }
     if let Some(out) = output.or_else(|| {
         app.mango
             .monitors

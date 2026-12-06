@@ -6,7 +6,8 @@
 #   PERF_IDLE_S=30 tests/perf.sh       longer idle window
 #
 # Budgets (override with env): RSS_MAX_KIB, CPU_IDLE_MAX_PCT, THREADS_MAX,
-# FDS_MAX, STATUS_P95_MAX_MS, DAEMON_MAX_BYTES, CTL_MAX_BYTES.
+# FDS_MAX, STATUS_P95_MAX_MS, DAEMON_MAX_BYTES, CTL_MAX_BYTES, PANELS_MAX_BYTES,
+# SETTINGS_MAX_BYTES, SETTINGS_P95_MAX_MS, SETTINGS_PSS_MAX_KIB, SETTINGS_USS_MAX_KIB.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -29,6 +30,8 @@ if [[ -n ${VICTORIA_TEST_TIMINGS:-} ]]; then
     panel_args+=(--timings "$VICTORIA_TEST_TIMINGS")
 fi
 python3 "$HERE/panels.py" "${panel_args[@]}" || exit 1
+SETTINGS_PERF=$(mktemp)
+python3 "$HERE/settings.py" --bin "$BIN" --perf --timings "$SETTINGS_PERF" >/dev/null || exit 1
 setup_env
 trap cleanup EXIT
 
@@ -39,6 +42,11 @@ FDS_MAX=${FDS_MAX:-48}
 STATUS_P95_MAX_MS=${STATUS_P95_MAX_MS:-10}
 DAEMON_MAX_BYTES=${DAEMON_MAX_BYTES:-12582912}
 CTL_MAX_BYTES=${CTL_MAX_BYTES:-2097152}
+PANELS_MAX_BYTES=${PANELS_MAX_BYTES:-12582912}
+SETTINGS_MAX_BYTES=${SETTINGS_MAX_BYTES:-8388608}
+SETTINGS_P95_MAX_MS=${SETTINGS_P95_MAX_MS:-30}
+SETTINGS_PSS_MAX_KIB=${SETTINGS_PSS_MAX_KIB:-40960}
+SETTINGS_USS_MAX_KIB=${SETTINGS_USS_MAX_KIB:-32768}
 IDLE=${PERF_IDLE_S:-10}
 
 budget() { # budget label value max
@@ -52,6 +60,16 @@ budget() { # budget label value max
 echo "victoria-shell perf ($BIN)"
 budget "victoria-daemon bytes" "$(stat -c %s "$DAEMON")" "$DAEMON_MAX_BYTES"
 budget "victoria-ctl bytes" "$(stat -c %s "$CTL")" "$CTL_MAX_BYTES"
+budget "victoria-panels bytes" "$(stat -c %s "$BIN/victoria-panels")" "$PANELS_MAX_BYTES"
+budget "victoria-settings bytes" "$(stat -c %s "$SETTINGS")" "$SETTINGS_MAX_BYTES"
+sp() { python3 -c "import json,sys; print(round(json.load(open(sys.argv[1]))[sys.argv[2]], 2))" "$SETTINGS_PERF" "$1"; }
+info_line() { printf '  info %-28s %12s\n' "$1" "$2"; }
+info_line "settings commit p50 (ms)" "$(sp commit_p50)"
+info_line "settings present p50 (ms)" "$(sp present_p50)"
+budget "settings present p95 (ms)" "$(sp present_p95)" "$SETTINGS_P95_MAX_MS"
+budget "settings/wallpaper PSS (KiB)" "$(sp pss_kb)" "$SETTINGS_PSS_MAX_KIB"
+budget "settings/wallpaper USS (KiB)" "$(sp uss_kb)" "$SETTINGS_USS_MAX_KIB"
+rm -f "$SETTINGS_PERF"
 
 t0=$(date +%s%N)
 start_daemon || { ko "daemon not ready"; exit 1; }

@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -132,6 +133,126 @@ class InstallerTests(unittest.TestCase):
             self.run_bash(f'bash "{ROOT}/scripts/waybar-launch.sh"')
         self.assertFalse((self.home / 'new-waybar').exists())
         self.assertFalse((self.home / 'reload').exists())
+
+    # ------------------------------------------------------------------
+    # Pacote 3D: Rust shell releases
+    # ------------------------------------------------------------------
+    def fake_workspace(self, flavour='one', fail=False, broken_version=False):
+        """A victoria-shell stand-in and a fake cargo that writes four
+        executables into $CARGO_TARGET_DIR/release."""
+        ws = self.home / 'ws'
+        ws.mkdir(exist_ok=True)
+        (ws / 'Cargo.toml').write_text('[workspace.package]\nversion = "0.3.0"\n')
+        exit_code = 1 if broken_version else 0
+        self.mock('cargo', f"""
+echo "$@" >> "$HOME/cargo-args"
+[[ "$CARGO_TARGET_DIR" == "$HOME/cache/victoria/cargo-target" ]] || exit 7
+{'exit 101' if fail else ''}
+mkdir -p "$CARGO_TARGET_DIR/release"
+for n in victoria-ctl victoria-daemon victoria-panels victoria-settings; do
+    cat > "$CARGO_TARGET_DIR/release/$n" <<EOS
+#!/bin/bash
+# build {flavour}
+[[ "\\$1" == --version ]] && {{ echo "$n 0.3.0"; exit {exit_code}; }}
+[[ "\\$1" == --migrate ]] && {{ echo migrated >> "\\$HOME/migrations"; echo 'Settings migrated to schema 2.'; exit 0; }}
+exit 0
+EOS
+    chmod +x "$CARGO_TARGET_DIR/release/$n"
+done
+""")
+        return ws
+
+    def deploy_rust(self, ws, check=True):
+        return subprocess.run([sys.executable, str(ROOT / 'installer/deploy.py'), 'rust', str(ws)],
+                              env=self.env, capture_output=True, text=True, timeout=60, check=check)
+
+    def test_rust_release_is_installed_atomically_with_links(self):
+        ws = self.fake_workspace('one')
+        r = self.deploy_rust(ws)
+        lib = self.home / '.local/lib/victoria'
+        current = os.readlink(lib / 'current')
+        self.assertRegex(current, r'^releases/0\.3\.0-[0-9a-f]{12}$')
+        self.assertIn('--release --locked', (self.home / 'cargo-args').read_text())
+        for name in ('victoria-ctl', 'victoria-daemon', 'victoria-panels', 'victoria-settings'):
+            link = self.home / '.local/bin' / name
+            self.assertTrue(link.is_symlink(), name)
+            self.assertEqual(link.resolve(), (lib / current / 'bin' / name).resolve())
+            self.assertTrue(os.access(link, os.X_OK))
+        self.assertFalse((lib / 'previous').exists())
+        self.assertFalse(any(p.name.startswith('.') for p in (lib / 'releases').iterdir()))
+        # The same build again: same directory, no previous link, nothing duplicated.
+        self.deploy_rust(ws)
+        self.assertEqual(os.readlink(lib / 'current'), current)
+        self.assertEqual(len(list((lib / 'releases').iterdir())), 1)
+        self.assertIn('Rust shell installed', r.stdout)
+
+    def test_rust_new_build_keeps_previous_and_prunes(self):
+        lib = self.home / '.local/lib/victoria'
+        seen = []
+        for flavour in ('a', 'b', 'c', 'd', 'e'):
+            self.deploy_rust(self.fake_workspace(flavour))
+            seen.append(os.readlink(lib / 'current'))
+        self.assertEqual(len(set(seen)), 5)
+        self.assertEqual(os.readlink(lib / 'previous'), seen[-2])
+        kept = {f'releases/{p.name}' for p in (lib / 'releases').iterdir()}
+        self.assertEqual(len(kept), 3)
+        self.assertTrue({seen[-1], seen[-2]} <= kept)
+
+    def test_rust_build_failure_keeps_the_running_release(self):
+        lib = self.home / '.local/lib/victoria'
+        self.deploy_rust(self.fake_workspace('good'))
+        before = os.readlink(lib / 'current')
+        r = self.deploy_rust(self.fake_workspace('bad', fail=True), check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('cargo build failed', r.stderr)
+        self.assertEqual(os.readlink(lib / 'current'), before)
+        r = self.deploy_rust(self.fake_workspace('broken', broken_version=True), check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('--version failed', r.stderr)
+        self.assertEqual(os.readlink(lib / 'current'), before)
+        self.assertTrue((self.home / '.local/bin/victoria-daemon').resolve().is_file())
+
+    def test_rust_without_cargo_fails_cleanly(self):
+        ws = self.fake_workspace()
+        (self.bin / 'cargo').unlink()
+        env = dict(self.env, PATH=str(self.bin))
+        r = subprocess.run([sys.executable, str(ROOT / 'installer/deploy.py'), 'rust', str(ws)],
+                           env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('cargo is not installed', r.stderr)
+        self.assertFalse((self.home / '.local/lib/victoria/current').exists())
+
+    def test_rust_install_moves_manual_binaries_aside_and_migrates(self):
+        (self.home / '.local/bin').mkdir(parents=True)
+        (self.home / '.local/bin/victoria-ctl').write_text('#!/bin/sh\necho manual\n')
+        (self.home / '.config/mango/local').mkdir(parents=True)
+        (self.home / '.config/mango/local/settings.json').write_text('{}')
+        self.deploy_rust(self.fake_workspace())
+        aside = self.home / '.local/lib/victoria/replaced/victoria-ctl'
+        self.assertEqual(aside.read_text(), '#!/bin/sh\necho manual\n')
+        self.assertTrue((self.home / '.local/bin/victoria-ctl').is_symlink())
+        self.assertEqual((self.home / 'migrations').read_text(), 'migrated\n')
+
+    def test_rust_choice_adds_the_toolchain_per_distro(self):
+        self.assertIn('confirm "Build and use the Rust shell (victoria-shell)?" && INSTALL_RUST=1', INSTALL)
+        arch = section('# Rust toolchain for victoria-shell', 'step "Packages')
+        self.assertIn('PACKAGES+=(rust)', arch)
+        self.assertIn('! command -v cargo', arch, 'rustup users keep their toolchain')
+        self.assertIn('FEDORA_PACKAGES+=(cargo rust libxkbcommon-devel', INSTALL)
+        self.assertIn('cargo rustc pkg-config libxkbcommon', INSTALL)
+        rust = section('# ---------- Rust shell ----------', '# ---------- health check ----------')
+        self.assertIn('deploy.py" rust', rust)
+        self.assertIn('Quickshell stays the bar', rust)
+        # The backend switches to rust only after a successful install.
+        self.assertLess(rust.index('deploy.py" rust; then'), rust.index('local/bar-backend'))
+
+    def test_install_sh_rust_mode_dry_run(self):
+        self.mock('cargo', 'echo called > "$HOME/unexpected"; exit 99')
+        r = subprocess.run(['/bin/bash', str(ROOT / 'install.sh'), '--rust', '--dry-run'], env=self.env,
+                           text=True, capture_output=True, timeout=5)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('releases/<build-id>', r.stdout)
+        self.assertFalse((self.home / 'unexpected').exists())
 
     def test_shell_syntax(self):
         for script in ROOT.rglob('*.sh'):

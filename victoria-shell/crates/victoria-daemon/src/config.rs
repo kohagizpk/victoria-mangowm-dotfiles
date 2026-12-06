@@ -295,11 +295,21 @@ fn conflict(app: &App) -> ErrorBody {
         .with("revision", json!(app.config.revision))
 }
 
+/// Whether `local/current` points at `generations/<name>`: the caller
+/// committed (and Mango validated) the files of the keys the daemon does not
+/// write itself.
+pub fn generation_is_current(name: &str) -> bool {
+    victoria_common::ipc::valid_generation(name)
+        && fs::read_link(paths::local_dir().join("current"))
+            .is_ok_and(|t| t == Path::new("generations").join(name))
+}
+
 pub fn apply(
     app: &mut App,
     base_revision: u64,
     settings: Option<Value>,
     quick: Option<Value>,
+    generation: Option<&str>,
 ) -> Result<Value, ErrorBody> {
     let files = Files::locate();
     let lock = FileLock::try_exclusive(&files.lock)
@@ -329,7 +339,7 @@ pub fn apply(
             ));
         }
         let foreign = foreign_changes(&app.settings, new);
-        if !foreign.is_empty() {
+        if !foreign.is_empty() && !generation.is_some_and(generation_is_current) {
             return Err(ErrorBody::new(
                 ErrorCode::Unsupported,
                 "these settings are applied by the legacy tools",
@@ -417,7 +427,7 @@ pub fn quick_set(app: &mut App, key: &str, value: Value) -> Result<Value, ErrorB
     q.set(key, &value)
         .map_err(|list| diagnostics_error("", &list))?;
     let rev = app.config.revision;
-    apply(app, rev, None, Some(q.to_value())).map(|mut v| {
+    apply(app, rev, None, Some(q.to_value()), None).map(|mut v| {
         v["key"] = json!(key);
         v
     })

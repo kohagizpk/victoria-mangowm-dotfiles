@@ -492,6 +492,9 @@ pub enum Op {
         base_revision: u64,
         settings: Option<Value>,
         quick: Option<Value>,
+        /// A generation the caller committed for the keys the daemon does not
+        /// write itself (appearance, input); it must be `local/current`.
+        generation: Option<String>,
     },
     ConfigReload,
     PanelOpen {
@@ -596,6 +599,11 @@ fn b(m: &Map<String, Value>, key: &str) -> Result<bool, ErrorBody> {
         .ok_or_else(|| ErrorBody::invalid(format!("argument {key:?} must be true or false")))
 }
 
+/// Generation directory names written by the 3A transaction: `r` + 6 digits.
+pub fn valid_generation(name: &str) -> bool {
+    name.len() == 7 && name.starts_with('r') && name[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
 fn u(m: &Map<String, Value>, key: &str) -> Result<u64, ErrorBody> {
     m.get(key).and_then(Value::as_u64).ok_or_else(|| {
         ErrorBody::invalid(format!("argument {key:?} must be a non-negative integer"))
@@ -667,6 +675,11 @@ impl Op {
                 base_revision: u(m, "base_revision")?,
                 settings: m.get("settings").cloned().filter(|v| !v.is_null()),
                 quick: m.get("quick").cloned().filter(|v| !v.is_null()),
+                generation: match m.get("generation") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(g)) if valid_generation(g) => Some(g.clone()),
+                    Some(_) => return Err(ErrorBody::invalid("generation must match ^r[0-9]{6}$")),
+                },
             },
             "config.reload" => Op::ConfigReload,
             "panel.open" => {

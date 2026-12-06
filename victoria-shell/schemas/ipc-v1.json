@@ -44,7 +44,8 @@
           "properties": { "settings": { "type": [ "object", "null" ] }, "quick": { "type": [ "object", "null" ] } } } } } },
         { "if": { "properties": { "op": { "const": "config.apply" } } }, "then": { "required": [ "args" ], "properties": { "args": {
           "required": [ "base_revision" ],
-          "properties": { "base_revision": { "type": "integer", "minimum": 0 }, "settings": { "type": [ "object", "null" ] }, "quick": { "type": [ "object", "null" ] } } } } } },
+          "properties": { "base_revision": { "type": "integer", "minimum": 0 }, "settings": { "type": [ "object", "null" ] }, "quick": { "type": [ "object", "null" ] },
+            "generation": { "type": [ "string", "null" ], "pattern": "^r[0-9]{6}$" } } } } } },
         { "if": { "properties": { "op": { "const": "panel.open" } } }, "then": { "required": [ "args" ], "properties": { "args": {
           "required": [ "kind" ],
           "properties": {

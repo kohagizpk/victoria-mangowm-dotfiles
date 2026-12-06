@@ -6,7 +6,8 @@
 # With the Rust backend selected (local/bar-backend = rust) the action goes to
 # victoria-ctl first. victoria-ctl exits 3 when no daemon answers; only then,
 # and for actions it does not implement yet, the legacy implementation runs
-# (Quickshell IPC, then the GTK/Rofi tools). Other victoria-ctl codes are final:
+# (Quickshell IPC, then the GTK/Rofi tools). Settings and the wallpaper
+# picker are victoria-settings, through the daemon or standalone. Other victoria-ctl codes are final:
 # 0 success, 2 invalid usage, 4 conflict, 5 resource unavailable.
 # Nothing here evaluates text as shell code.
 set -u
@@ -38,7 +39,8 @@ backend="$(cat "$root/local/bar-backend" 2>/dev/null || echo quickshell)"
 if [[ "$backend" == rust ]] && command -v victoria-ctl >/dev/null 2>&1; then
     rust=()
     case "$action" in
-        settings|shortcuts|setup) rust=(panel open settings) ;;
+        settings)       rust=(panel open settings ${argument:+--view "$argument"}) ;;
+        shortcuts|setup) rust=(panel open settings --view "$action") ;;
         control)        rust=(panel open control) ;;
         launcher)       rust=(panel open launcher) ;;
         clipboard)      rust=(panel open clipboard) ;;
@@ -49,8 +51,17 @@ if [[ "$backend" == rust ]] && command -v victoria-ctl >/dev/null 2>&1; then
     if ((${#rust[@]})); then
         victoria-ctl "${rust[@]}"
         code=$?
-        # 3: no daemon. Fall through to the legacy implementation explicitly.
+        # 3: no daemon, or the panel is not installed. Settings and the
+        # wallpaper picker also run standalone (they read settings.json and
+        # local/current directly); otherwise fall through to the legacy tools.
         [[ "$code" -eq 3 ]] || exit "$code"
+        if command -v victoria-settings >/dev/null 2>&1; then
+            case "$action" in
+                wallpaper) exec victoria-settings --wallpaper ;;
+                settings) exec victoria-settings ${argument:+--view "$argument"} ;;
+                shortcuts|setup) exec victoria-settings --view "$action" ;;
+            esac
+        fi
     fi
 fi
 

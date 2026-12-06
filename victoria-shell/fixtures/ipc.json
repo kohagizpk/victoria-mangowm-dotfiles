@@ -15,6 +15,8 @@
     { "line": "{\"v\":1,\"id\":4,\"op\":\"get\",\"args\":{\"topics\":[\"monitors\",\"clients\",\"quick\"]}}", "ok": true },
     { "line": "{\"v\":1,\"id\":5,\"op\":\"get\",\"args\":{\"topics\":[\"weather\"]}}", "ok": true },
     { "line": "{\"v\":1,\"id\":6,\"op\":\"config.apply\",\"args\":{\"base_revision\":41,\"settings\":{\"schema_version\":2}}}", "ok": true },
+    { "line": "{\"v\":1,\"id\":6,\"op\":\"config.apply\",\"args\":{\"base_revision\":41,\"generation\":\"r000042\"}}", "ok": true },
+    { "line": "{\"v\":1,\"id\":6,\"op\":\"config.apply\",\"args\":{\"base_revision\":41,\"generation\":\"../r1\"}}", "error": "invalid" },
     { "line": "{\"v\":1,\"id\":7,\"op\":\"config.apply\",\"args\":{\"settings\":{}}}", "error": "invalid" },
     { "line": "{\"v\":1,\"id\":8,\"op\":\"panel.open\",\"args\":{\"kind\":\"mixer\",\"output\":\"DP-1\",\"anchor\":[1800,30]}}", "ok": true },
     { "line": "{\"v\":1,\"id\":9,\"op\":\"panel.open\",\"args\":{\"kind\":\"terminal\"}}", "error": "invalid" },

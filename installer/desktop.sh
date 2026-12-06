@@ -407,6 +407,25 @@ else
     warn "Wallust is not installed yet. Configurations are ready; generate the palette after installing it."
 fi
 
+# ---------- Rust shell ----------
+RUST_READY=0
+if [[ "${INSTALL_RUST:-0}" -eq 1 ]]; then
+    step "Rust shell (victoria-shell)"
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+        info "Would run: cargo build --release --locked, install to ~/.local/lib/victoria/releases/<build-id>, link ~/.local/bin/victoria-*"
+    elif [[ "$DISTRO_FAMILY" == nixos ]] && ! command -v cargo >/dev/null 2>&1; then
+        warn "cargo is not available yet: rebuild with the snippet, then run: python3 $VICTORIA_PROJECT_ROOT/installer/deploy.py rust"
+    elif python3 "$VICTORIA_PROJECT_ROOT/installer/deploy.py" rust; then
+        RUST_READY=1
+        mkdir -p "$CONFIG_DIR/local"
+        printf 'rust\n' > "$CONFIG_DIR/local/.bar-backend.tmp" && mv -f "$CONFIG_DIR/local/.bar-backend.tmp" "$CONFIG_DIR/local/bar-backend"
+        ok "Rust shell installed and selected (switch back any time: scripts/bar-switch.sh quickshell)"
+        log_adapt "Built victoria-shell with cargo --locked; releases live in ~/.local/lib/victoria/releases, the active one is ~/.local/lib/victoria/current"
+    else
+        warn "The Rust shell did not build; Quickshell stays the bar. Retry later: python3 $VICTORIA_PROJECT_ROOT/installer/deploy.py rust"
+    fi
+fi
+
 # ---------- health check ----------
 step "Health check"
 HEALTH_OK=1
@@ -438,6 +457,11 @@ else
     check_cmd fish
     check_cmd mmsg
     check_cmd wallust
+    if [[ "$RUST_READY" -eq 1 ]]; then
+        for exe in victoria-ctl victoria-daemon victoria-panels victoria-settings; do
+            check_file "$HOME/.local/bin/$exe" "$exe installed"
+        done
+    fi
     check_file "${XDG_CACHE_HOME:-$HOME/.cache}/wallust/victoria-generation" "Wallust palette generated"
     check_file "$CONFIG_DIR/config.conf" "config.conf deployed"
     check_file "$HOME/.config/wlogout/layout" "wlogout theme deployed"
@@ -463,7 +487,7 @@ fi
 printf "\n${c_bold}${c_yellow}Worth double-checking by hand${c_reset}\n"
 info "monitor.conf: generated for detected hardware; customize ~/.config/mango/local/monitor.conf (preserved on updates)."
 info "The cursor theme name in config.conf (cursor_theme=) — see the warning above if that theme isn't installed"
-info "Wallpapers live in ~/Pictures/Wallpapers — pick one with SUPER+F (hyprquickpaper) on the monitor you want; wallust recolors everything automatically"
+info "Wallpapers live in ~/Pictures/Wallpapers — pick one with SUPER+F on the monitor you want; wallust recolors everything automatically"
 # info "Spicetify: autostart.sh runs 'spicetify backup apply' every login, but that needs one manual first-time setup after logging into Spotify — run 'spicetify backup apply' yourself once, following spicetify's own setup guide, before it'll do anything on autostart"
 echo
 printf "${c_bold}${c_blue}To start:${c_reset} log in on a TTY and run '%bmango%b', or pick Mango from ly's session list.\n" "$c_mauve" "$c_reset"

@@ -19,7 +19,8 @@ const USAGE: &str = "usage: victoria-ctl <command> [arguments]
   get <topic>...                         snapshot of topics
   watch <topic>...                       print events as NDJSON until interrupted
   lease <topic> [seconds]                hold a service lease (default: until killed)
-  panel open <kind> [--output NAME]      control mixer calendar tray media launcher
+  panel open <kind> [--output NAME] [--view PAGE]
+                                         control mixer calendar tray media launcher
   panel close <kind>                     clipboard wallpaper settings
   session action <action>                lock logout-confirm suspend screen-off
                                          screen-on idle-restart
@@ -117,10 +118,15 @@ fn plan(mut args: Vec<String>) -> Result<Plan, Usage> {
         ),
         ("panel", ["open", ..]) => {
             let output = take_flag(&mut args, "--output")?;
+            let view = take_flag(&mut args, "--view")?;
             let kind = args
                 .get(1)
                 .ok_or_else(|| usage("panel open needs a kind"))?;
-            call("panel.open", json!({"kind": kind, "output": output}))
+            let mut a = json!({"kind": kind, "output": output});
+            if let Some(view) = view {
+                a["view"] = json!(view);
+            }
+            call("panel.open", a)
         }
         ("panel", ["close", kind]) => call("panel.close", json!({"kind": kind})),
         ("session", ["action", action]) => call("session.action", json!({"action": action})),
@@ -444,6 +450,11 @@ mod tests {
         assert_eq!(
             (op.as_str(), a["output"].as_str()),
             ("panel.open", Some("DP-1"))
+        );
+        let (_, a) = op_args(&["panel", "open", "settings", "--view", "bar"]);
+        assert_eq!(
+            a,
+            json!({"kind": "settings", "output": null, "view": "bar"})
         );
         assert_eq!(
             op_args(&["session", "action", "lock"]).1,

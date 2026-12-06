@@ -160,6 +160,22 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((self.mango/'autostart.sh').read_text(),'#!/bin/sh\nexport XCURSOR_SIZE=24\n')
         self.assertEqual(settings.read_settings(),values)
 
+    def test_legacy_save_keeps_v2_keys_it_does_not_edit(self):
+        # Pacote 3D: the Python editor must not drop the bar layout, the MPRIS
+        # switch or keys written by a newer Victoria.
+        layout = {'left': [{'id': 'tags', 'module': 'tags', 'enabled': True, 'options': {}}], 'center': [], 'right': []}
+        (self.local/'settings.json').write_text(json.dumps(dict(settings.DEFAULTS, schema_version=2, bar_layout=layout,
+                                                                enable_mpris=False, future_key={'x': 1})))
+        values = dict(settings.DEFAULTS, gaps=12)
+        with patch.object(settings,'check_mango'), patch.object(settings,'reload_ui'), patch.dict(os.environ,{'WAYLAND_DISPLAY':''}):
+            settings.save_appearance(values)
+        saved = json.loads((self.local/'settings.json').read_text())
+        self.assertEqual(saved['gaps'], 12)
+        self.assertEqual(saved['schema_version'], 2)
+        self.assertEqual(saved['bar_layout'], layout)
+        self.assertIs(saved['enable_mpris'], False)
+        self.assertEqual(saved['future_key'], {'x': 1})
+
     def test_apply_leaves_git_checkout_clean(self):
         # BUG-07/14/18: Apply and the palette write only to ignored local/.
         import shutil

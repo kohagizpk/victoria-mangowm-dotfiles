@@ -37,7 +37,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
 Victoria installation plan (read-only; no commands are executed)
 Primary targets: Arch Linux, Artix and CachyOS; Fedora/NixOS experimental.
 1. Detect distribution/init and ask for keyboard layout.
-2. Ask separately about Discord, Spotify and their automatic startup.
+2. Offer the Rust shell (victoria-shell); ask separately about Discord, Spotify and their automatic startup.
 3. Choose Helium, Firefox, Brave or no browser; optionally start it at login.
 4. Back up existing desktop configuration before deploying any files.
 5. Upgrade Arch-family packages with pacman -Syu, then install dependencies.
@@ -45,7 +45,9 @@ Primary targets: Arch Linux, Artix and CachyOS; Fedora/NixOS experimental.
 7. Deploy Mango and the Quickshell desktop (Waybar stays as fallback), detect monitors, configure wallpaper hooks and app bindings.
 8. Apply Materia-dark-compact (GTK) and MateriaDark via Kvantum (Qt 5/6).
 9. Offer GRUB theme, fish default shell and brightness permissions.
-10. Check installed commands and report missing components.
+10. If chosen: cargo build --release --locked, install to ~/.local/lib/victoria/releases/<build-id>
+    (atomic "current" link, ~/.local/bin/victoria-*), migrate settings to schema 2; Quickshell stays on failure.
+11. Check installed commands and report missing components.
 Run ./install.sh interactively to choose options and execute this plan.
 PLAN
     exit 0
@@ -259,6 +261,14 @@ if [[ "$DISTRO_FAMILY" != arch ]]; then
     confirm "Continue with experimental support?" || exit 0
 fi
 
+# The Rust shell (victoria-shell: bar daemon, panels, Settings, wallpaper
+# picker) is offered explicitly. Quickshell and Waybar stay installed either
+# way, and remain the bar if the build fails.
+INSTALL_RUST=0
+info "Victoria's Rust shell replaces Quickshell with native layer-shell panels (~30 MB RAM instead of ~250 MB)."
+info "It is compiled here with cargo (a few minutes); Quickshell/Waybar stay installed as fallbacks."
+confirm "Build and use the Rust shell (victoria-shell)?" && INSTALL_RUST=1
+
 # Application choices are stored separately from autostart commands.
 INSTALL_DISCORD=0; INSTALL_SPOTIFY=0
 START_DISCORD=0; START_SPOTIFY=0; START_BROWSER=0
@@ -394,6 +404,7 @@ info "Target:          $CONFIG_DIR"
 info "Distro family:   $DISTRO_FAMILY"
 info "Init system:     $INIT_SYSTEM"
 info "Keyboard layout: ${KB_LAYOUT}${KB_VARIANT:+ ($KB_VARIANT)}"
+info "Bar backend:     $([[ "$INSTALL_RUST" -eq 1 ]] && echo 'Rust shell (build with cargo; Quickshell if it fails)' || echo 'Quickshell (Waybar fallback)')"
 [[ "$DRY_RUN" -eq 1 ]] && info "Mode:            dry run — nothing will actually be installed or changed"
 if ! confirm "Everything above look right? Start?"; then
     exit 0

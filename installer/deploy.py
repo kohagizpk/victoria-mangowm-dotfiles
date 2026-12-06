@@ -8,6 +8,7 @@ back wholesale: only the files the installer owns there are created, and only
 when missing (or, for monitor.conf, while it is still generated).
 """
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -267,9 +268,157 @@ def install():
         print('User configurations installed. Packages, login manager and system services were not changed.')
 
 
+# ---------------------------------------------------------------------------
+# Rust shell (victoria-shell): one release per build, switched atomically.
+# ---------------------------------------------------------------------------
+RUST_BINARIES = ('victoria-ctl', 'victoria-daemon', 'victoria-panels', 'victoria-settings')
+RUST_KEEP = 3
+
+
+def rust_lib():
+    return HOME / '.local/lib/victoria'
+
+
+def _fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _swap_symlink(link, target):
+    """Point `link` at `target` with one rename (readers never see it missing)."""
+    temporary = link.with_name(f'.{link.name}.{os.getpid()}.tmp')
+    temporary.unlink(missing_ok=True)
+    os.symlink(target, temporary)
+    os.replace(temporary, link)
+    _fsync_dir(link.parent)
+
+
+def build_id(binaries, version):
+    """`<version>-<content hash>`: the same build always lands in the same directory."""
+    digest = hashlib.sha256()
+    for path in binaries:
+        digest.update(path.name.encode() + b'\0')
+        with open(path, 'rb') as stream:
+            for block in iter(lambda: stream.read(1 << 20), b''):
+                digest.update(block)
+    return f'{version}-{digest.hexdigest()[:12]}'
+
+
+def workspace_version(source):
+    match = re.search(r'^version\s*=\s*"([0-9A-Za-z.+-]+)"', (source / 'Cargo.toml').read_text(), re.M)
+    return match[1] if match else '0'
+
+
+def cargo_build(source, target_dir, cargo='cargo'):
+    """cargo build --release --locked into a private target directory (the
+    checkout stays clean); returns the four release binaries."""
+    if not shutil.which(cargo):
+        raise RuntimeError('cargo is not installed')
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target_dir))
+    result = subprocess.run([cargo, 'build', '--release', '--locked', '--manifest-path', str(source / 'Cargo.toml')],
+                            env=env, timeout=3600)
+    if result.returncode:
+        raise RuntimeError(f'cargo build failed (exit {result.returncode})')
+    binaries = [Path(target_dir) / 'release' / name for name in RUST_BINARIES]
+    missing = [b.name for b in binaries if not b.is_file()]
+    if missing:
+        raise RuntimeError('cargo build did not produce ' + ', '.join(missing))
+    return binaries
+
+
+def install_release(binaries, version, lib=None, bin_dir=None):
+    """Copy a build to releases/<build-id>/bin, smoke-test it, then swap
+    `current` and the ~/.local/bin links. A failure before the swap leaves the
+    running release untouched; returns the build id."""
+    lib = Path(lib or rust_lib())
+    bin_dir = Path(bin_dir or HOME / '.local/bin')
+    releases = lib / 'releases'
+    releases.mkdir(parents=True, exist_ok=True)
+    ident = build_id(binaries, version)
+    final = releases / ident
+    if not (final / 'bin').is_dir() or any(not (final / 'bin' / b.name).is_file() for b in binaries):
+        staging = Path(tempfile.mkdtemp(prefix=f'.{ident}.', dir=releases))
+        try:
+            (staging / 'bin').mkdir()
+            for b in binaries:
+                destination = staging / 'bin' / b.name
+                shutil.copyfile(b, destination)
+                destination.chmod(0o755)
+                with open(destination, 'rb') as stream:
+                    os.fsync(stream.fileno())
+            _fsync_dir(staging / 'bin')
+            shutil.rmtree(final, ignore_errors=True)
+            os.rename(staging, final)
+            _fsync_dir(releases)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+    for name in ('victoria-ctl', 'victoria-daemon', 'victoria-settings'):
+        exe = final / 'bin' / name
+        if exe.exists():
+            check = subprocess.run([str(exe), '--version'], capture_output=True, text=True, timeout=20)
+            if check.returncode:
+                raise RuntimeError(f'{name} --version failed: {check.stderr.strip() or check.returncode}')
+    current = lib / 'current'
+    previous = os.readlink(current) if current.is_symlink() else None
+    if previous and previous != f'releases/{ident}':
+        _swap_symlink(lib / 'previous', previous)
+    _swap_symlink(current, f'releases/{ident}')
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    relative = os.path.relpath(current / 'bin', bin_dir)
+    for b in binaries:
+        link = bin_dir / b.name
+        if link.exists() and not link.is_symlink():
+            # A copy from `cargo install` or a manual build: keep it aside.
+            aside = lib / 'replaced'
+            aside.mkdir(exist_ok=True)
+            os.replace(link, aside / b.name)
+        _swap_symlink(link, f'{relative}/{b.name}')
+    prune_releases(lib)
+    return ident
+
+
+def prune_releases(lib, keep=RUST_KEEP):
+    releases = Path(lib) / 'releases'
+    protected = set()
+    for name in ('current', 'previous'):
+        link = Path(lib) / name
+        if link.is_symlink():
+            protected.add(Path(os.readlink(link)).name)
+    entries = sorted((p for p in releases.iterdir() if p.is_dir() and not p.name.startswith('.')),
+                     key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in entries[keep:]:
+        if path.name not in protected:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def migrate_settings(bin_dir=None):
+    """Bring settings.json/quick.json to schema 2 (idempotent; v1 backups kept)."""
+    exe = Path(bin_dir or HOME / '.local/bin') / 'victoria-settings'
+    result = subprocess.run([str(exe), '--migrate'], capture_output=True, text=True, timeout=60)
+    print(result.stdout.strip() or 'Settings already at schema 2.', flush=True)
+    if result.returncode:
+        raise RuntimeError('settings migration failed: ' + (result.stderr.strip() or str(result.returncode)))
+
+
+def install_rust(source=None, cargo='cargo'):
+    source = Path(source or ROOT / 'victoria-shell')
+    cache = Path(os.environ.get('XDG_CACHE_HOME') or HOME / '.cache') / 'victoria/cargo-target'
+    cache.mkdir(parents=True, exist_ok=True)
+    binaries = cargo_build(source, cache, cargo)
+    ident = install_release(binaries, workspace_version(source))
+    print(f'Rust shell installed: ~/.local/lib/victoria/releases/{ident}', flush=True)
+    if (MANGO / 'local/settings.json').exists() or (MANGO / 'local/current').exists():
+        migrate_settings()
+    return ident
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['stage', 'install'])
+    parser.add_argument('command', choices=['stage', 'install', 'rust'])
     parser.add_argument('destination', nargs='?', type=Path)
     args = parser.parse_args()
     if sys.version_info < (3, 11):
@@ -278,6 +427,8 @@ def main():
         if args.destination is None:
             parser.error('stage needs a destination')
         stage(args.destination)
+    elif args.command == 'rust':
+        install_rust(args.destination)
     else:
         install()
 

@@ -115,11 +115,20 @@ Run these commands from the repository checkout:
 | `./install.sh` | Full interactive installation, including packages and system integration |
 | `./install.sh --config-only` | Back up and deploy dotfiles without installing packages or changing system services |
 | `./install.sh --diagnose` | Read-only dependency and configuration checks |
+| `./install.sh --rust` | Build and install only the Rust shell (`cargo --locked`); no packages or sudo |
 | `./install.sh --dry-run` | Preview the full installation plan |
 | `./install.sh --config-only --dry-run` | Preview configuration deployment |
 | `./install.sh --help` | Show available options |
 
 Use the full installer on a fresh machine. Configuration-only mode expects the desktop dependencies to be installed already.
+
+### Rust shell (victoria-shell)
+
+The full installer asks whether to build **victoria-shell**, native layer-shell replacements for the Quickshell bar, panels, Settings and wallpaper picker (`victoria-daemon`, `victoria-panels`, `victoria-settings`, `victoria-ctl`). It needs `cargo` (the installer adds `rust` on Arch, Artix and CachyOS unless rustup already provides cargo, and `cargo rust libxkbcommon-devel` on Fedora; NixOS users add `cargo rustc pkg-config libxkbcommon` to the generated snippet).
+
+Each build is compiled with `cargo build --release --locked` into `~/.cache/victoria/cargo-target` (the checkout stays clean), checked with `--version`, and copied to `~/.local/lib/victoria/releases/<version>-<hash>/bin`. Only then do the `current` link and `~/.local/bin/victoria-*` switch, each with one atomic rename; the previous release stays as `previous`, and the three newest are kept. A binary you installed by hand is moved to `~/.local/lib/victoria/replaced/`. Settings files are migrated to schema 2 once (`victoria-settings --migrate`; the v1 files stay in `~/.local/state/victoria/*-v1.json`).
+
+If the build fails, nothing switches: Quickshell stays the bar and Waybar the fallback. Rebuild later with `./install.sh --rust`, and change bars at any time with `scripts/bar-switch.sh rust|quickshell|waybar`.
 
 ### Distribution notes
 
@@ -175,6 +184,10 @@ Workspace tags, microphone and volume (live from PipeWire; scroll to change, rig
 
 Appearance, bar, notification, input and idle changes stay in a draft until you press **Apply**.
 
+With the Rust shell, Settings is `victoria-settings`, a small native window that exits when closed. Every page shares one draft: the sidebar marks pages with unsaved changes, and the footer always holds **Apply** (`Ctrl+S`) and **Discard**. Closing with a draft (`Esc` or ×) asks **Save / Discard / Cancel**. Apply validates the draft, checks compositor values with `mango -p` on a candidate configuration, writes a new generation in `local/` and only then reloads Mango; files tracked by Git are never written. If something else saved meanwhile, your values are kept and the conflicting fields are listed. A warning appears when a line in `local/custom.conf` overrides a value you changed.
+
+**Bar & Clock** is a bar builder: a live preview of the draft on top, then the **Left / Center / Right** zones. Add any of the 21 modules (**+ Add module…**, with a description and a warning when the hardware is missing, such as a battery chip on a desktop), drag chips between zones or select one and use **Move up / Move down / Move to …**, disable it (it keeps its place and options), remove it, or set its options: tooltip, text format with safe placeholders, refresh interval, separator style and width. Keyboard: `Tab` selects a chip, `Space` starts reordering, arrows move it (left/right change zone), `Enter` finishes and `Esc` cancels. **Media (MPRIS) support** turns the media chip and the Control Center player on or off together; with it off and no media chip, the daemon watches no players at all. **Restore preset** only changes the draft.
+
 ### Launcher, clipboard and capture
 
 - **Launcher — `Super + D`:** fuzzy search over installed apps, most-used first. Type a calculation such as `12*4` and press Enter to copy the result.
@@ -211,7 +224,7 @@ bash ~/.config/mango/scripts/bar-switch.sh waybar
 bash ~/.config/mango/scripts/bar-switch.sh quickshell
 ```
 
-Keybindings keep working on both: `scripts/victoria-action.sh` opens the Quickshell panel, or the GTK/Rofi tool when the bar is Waybar.
+Keybindings keep working on every bar: `scripts/victoria-action.sh` opens the Rust panel (through `victoria-ctl`), the Quickshell panel, or the GTK/Rofi tool when the bar is Waybar. With the Rust shell, Settings and the wallpaper picker still open standalone when the daemon is not running.
 
 ## Keyboard shortcuts
 
@@ -249,7 +262,9 @@ With two keyboard layouts, the switch shortcut chosen in Setup (Alt + Shift by d
 
 **Your wallpapers live in `~/Pictures/Wallpapers`.** Drop images there and they appear in the picker.
 
-[hyprquickpaper](https://github.com/ujjalsigdel/hyprquickpaper) (vendored in `config/hyprquickpaper/`, MIT) is the picker. It opens on the focused monitor and applies the wallpaper **only to that monitor**, so each screen can have its own image. Every pick runs `scripts/wallust-reload.sh`, which generates the palette and updates Mango borders, the Quickshell UI, Waybar, Rofi, Fuzzel, wlogout, Fish, Kitty, GTK3/GTK4, Spotifast and supported Qt themes. The palette follows the most recent pick. **Settings → Appearance → Change automatically** rotates a random wallpaper on every monitor at the interval you choose.
+With the Rust shell, **Super + F** opens `victoria-settings --wallpaper`: a grid of your images (names with spaces and accents are fine) with thumbnails cached privately in `~/.cache/victoria/wallpaper-thumbs`. Arrows and Enter (or a double click) apply to the focused monitor; **All outputs** applies everywhere; Esc closes without changes. It runs `awww img` with the path as a single argument, then the Wallust palette, then reloads the bar colours.
+
+Otherwise [hyprquickpaper](https://github.com/ujjalsigdel/hyprquickpaper) (vendored in `config/hyprquickpaper/`, MIT) is the picker. It opens on the focused monitor and applies the wallpaper **only to that monitor**, so each screen can have its own image. Every pick runs `scripts/wallust-reload.sh`, which generates the palette and updates Mango borders, the Quickshell UI, Waybar, Rofi, Fuzzel, wlogout, Fish, Kitty, GTK3/GTK4, Spotifast and supported Qt themes. The palette follows the most recent pick. **Settings → Appearance → Change automatically** rotates a random wallpaper on every monitor at the interval you choose.
 
 For native Linux Spotifast, select **Victoria Wallust** under **Settings → Appearance → Theme** once. The generated file is `~/.config/spotifast/themes/Victoria Wallust.json`; later wallpaper changes update it automatically. Run `spotifast reload-themes` if it does not appear immediately, and disable **Colour from album art** to keep pages in the Wallust palette. See the [Spotifast custom themes documentation](https://spotifast.rocks/settings-and-files/#custom-themes).
 
@@ -407,6 +422,7 @@ Neither kind of backup undoes package upgrades, service changes, group membershi
 | --- | --- |
 | `installer/` | Package selection, deployment (`deploy.py` maps source to runtime) and system integration |
 | `config/quickshell/` | The desktop shell: bar, Control Center, Settings, launcher, clipboard, notifications, OSD, lock screen |
+| `victoria-shell/` | Rust workspace: `victoria-daemon` (bar, collectors, IPC), `victoria-panels`, `victoria-settings` (Settings, bar builder, wallpaper picker), `victoria-ctl` |
 | `config/hyprquickpaper/` | Vendored wallpaper picker (MIT); Victoria's changes are listed in its `VICTORIA.md` |
 | `config/` | Mango and application configuration templates |
 | `scripts/` | Settings backend (`victoria_settings.py`, `victoria-cli.py`), themes, session controls, capture and launchers |
@@ -419,6 +435,9 @@ Run checks from the source checkout:
 ```bash
 python3 -m unittest discover -s tests -v
 bash -n install.sh
+(cd victoria-shell && cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked)
+bash victoria-shell/tests/acceptance.sh   # headless two-output Mango; VICTORIA_TEST_SCREENSHOTS=dir keeps PNGs
+bash victoria-shell/tests/perf.sh         # binary sizes, latency, memory budgets
 ./install.sh --dry-run
 git diff --check
 ```

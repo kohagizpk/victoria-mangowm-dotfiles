@@ -117,6 +117,19 @@ def read_settings():
     return validate_settings(data)
 
 
+def merged_settings(previous_text, values):
+    """The saved document: keys this editor does not own (schema_version,
+    bar_layout, enable_mpris, anything newer) are kept as they were."""
+    try:
+        document = json.loads(previous_text) if previous_text else {}
+    except ValueError:
+        document = {}
+    if not isinstance(document, dict):
+        document = {}
+    document.update(values)
+    return document
+
+
 def validate_settings(data):
     result = {key: data.get(key, val) for key, val in DEFAULTS.items()}
     for key, lo, hi in [('font_size', 10, 20), ('gaps', 0, 30), ('border', 0, 8), ('radius', 0, 30), ('cursor_size', 16, 64), ('bar_margin', 0, 16), ('notification_timeout', 3, 20), ('notification_width', 300, 600), ('idle_lock_minutes', 1, 120), ('idle_screen_minutes', 1, 180), ('idle_suspend_minutes', 0, 240), ('repeat_rate', 10, 80), ('repeat_delay', 150, 1000)]:
@@ -298,7 +311,7 @@ def save_appearance(values):
                                   'notification-window-width': v['notification_width'],
                                   'image-visibility': 'when-available' if v['notification_images'] else 'never'})
             atomic(p, json.dumps(notifications, ensure_ascii=False, indent=2) + '\n')
-        atomic(LOCAL / 'settings.json', json.dumps(values, indent=2) + '\n')
+        atomic(LOCAL / 'settings.json', json.dumps(merged_settings(before[LOCAL / 'settings.json'], values), indent=2) + '\n')
         # Refresh the palette only when the color selection changes.
         previous = json.loads(before[LOCAL / 'settings.json']) if before[LOCAL / 'settings.json'] else DEFAULTS
         if any(previous.get(k) != values[k] for k in ('accent', 'color_mode')):

@@ -224,6 +224,12 @@ case "$INIT_SYSTEM" in
     systemd) PACKAGES+=(ly) ;;
 esac
 
+# Rust toolchain for victoria-shell (rustup's or the distro's cargo both work).
+if [[ "${INSTALL_RUST:-0}" -eq 1 ]] && ! command -v cargo >/dev/null 2>&1; then
+    PACKAGES+=(rust)
+fi
+[[ "${INSTALL_RUST:-0}" -eq 1 ]] && PACKAGES+=(libxkbcommon pkgconf)
+
 step "Packages (${#PACKAGES[@]} + ${#OPTIONAL[@]} optional)"
 info "${PACKAGES[*]}"
 [[ "${#OPTIONAL[@]}" -eq 0 ]] || info "Optional: ${OPTIONAL[*]}"
@@ -434,6 +440,8 @@ if [[ "$DISTRO_FAMILY" == "fedora" ]]; then
         wget unzip
     )
 
+    [[ "${INSTALL_RUST:-0}" -eq 1 ]] && FEDORA_PACKAGES+=(cargo rust libxkbcommon-devel pkgconf-pkg-config)
+
     step "Packages (${#FEDORA_PACKAGES[@]})"
     info "${FEDORA_PACKAGES[*]}"
     warn "This list is best-effort: most of these are the same name in Fedora's repos as in Arch's, but it isn't as thoroughly verified as the Arch package list. Anything that fails to install is reported at the end instead of stopping the script."
@@ -604,6 +612,7 @@ if [[ "$DISTRO_FAMILY" == "nixos" ]]; then
     materia-theme materia-kde-theme  # GTK theme; MateriaDark for Kvantum
     kdePackages.qtstyleplugin-kvantum libsForQt5.qtstyleplugin-kvantum
     xdg-utils xorg.xrdb sway-audio-idle-inhibit
+    # Rust shell (victoria-shell) build: cargo rustc pkg-config libxkbcommon
     # Add optional Discord/Spotify/browser packages yourself on NixOS.
     wget
   ];

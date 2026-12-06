@@ -1521,6 +1521,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "victoria-settings"
+version = "0.3.0"
+dependencies = [
+ "image",
+ "libc",
+ "serde",
+ "serde_json",
+ "smithay-client-toolkit",
+ "tiny-skia",
+ "victoria-common",
+ "victoria-ui",
+]
+
+[[package]]
 name = "victoria-ui"
 version = "0.3.0"
 dependencies = [

@@ -24,7 +24,7 @@ check() { # check "label" expected actual
 find_bins() {
     BIN=${VICTORIA_BIN:-}
     if [[ -z "$BIN" ]]; then
-        if [[ -x "$ROOT/target/release/victoria-daemon" && -x "$ROOT/target/release/victoria-ctl" && -x "$ROOT/target/release/victoria-panels" ]]; then
+        if [[ -x "$ROOT/target/release/victoria-daemon" && -x "$ROOT/target/release/victoria-ctl" && -x "$ROOT/target/release/victoria-panels" && -x "$ROOT/target/release/victoria-settings" ]]; then
             BIN="$ROOT/target/release"
         else
             (cd "$ROOT" && cargo build --locked -q) || { echo "build failed" >&2; exit 1; }
@@ -33,6 +33,7 @@ find_bins() {
     fi
     DAEMON="$BIN/victoria-daemon"
     CTL="$BIN/victoria-ctl"
+    SETTINGS="$BIN/victoria-settings"
 }
 
 # Isolated environment under $T.
@@ -132,6 +133,7 @@ if [[ -n ${VICTORIA_TEST_SCREENSHOTS:-} ]]; then
     panel_args+=(--screens "$VICTORIA_TEST_SCREENSHOTS")
 fi
 python3 "$HERE/panels.py" "${panel_args[@]}" || exit 1
+python3 "$HERE/settings.py" "${panel_args[@]}" || exit 1
 setup_env
 trap cleanup EXIT
 
@@ -226,6 +228,91 @@ wait "$LP"
 python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["gaps"]=d.get("gaps",8)+1; json.dump(d,open(p+".gaps","w"))' "$T/s.json"
 REV=$("$CTL" get config | jq_py 'd["config"]["revision"]')
 check "appearance keys stay legacy → 3" 3 "$(ctl_code config apply --base "$REV" --settings "$T/s.json.gaps")"
+
+# --- Pacote 3D: migration with the author's real v1 files, twice -----------------
+(
+    M="$T/migrate"
+    mkdir -p "$M/mango/local" "$M/state"
+    cp "$FIX/settings-v1.json" "$M/mango/local/settings.json"
+    cp "$FIX/quick-v1.json" "$M/state/quick.json"
+    export VICTORIA_CONFIG_ROOT="$M/mango" VICTORIA_STATE_DIR="$M/state" VICTORIA_SOCKET="$M/no-daemon.sock"
+    "$SETTINGS" --migrate >"$M/out1" 2>&1 || exit 11
+    sha1=$(sha256sum "$M/mango/local/settings.json" "$M/state/quick.json")
+    snap1=$(cd "$M" && find . -type f ! -name 'out*' | sort)
+    "$SETTINGS" --migrate >"$M/out2" 2>&1 || exit 12
+    sha2=$(sha256sum "$M/mango/local/settings.json" "$M/state/quick.json")
+    snap2=$(cd "$M" && find . -type f ! -name 'out*' | sort)
+    [[ "$sha1" == "$sha2" && "$snap1" == "$snap2" ]] || exit 13
+    cmp -s "$FIX/settings-v1.json" "$M/state/settings-v1.json" || exit 14
+    cmp -s "$FIX/quick-v1.json" "$M/state/quick-v1.json" || exit 15
+    python3 - "$M/mango/local/settings.json" <<'PY' || exit 16
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["schema_version"] == 2 and isinstance(d["bar_layout"]["left"], list), d.keys()
+PY
+)
+check "migration of the real v1 files: v2, backups, 2nd run byte-identical" 0 $?
+
+# --- Pacote 3D: reorder between zones, remove and re-add (hot reload) ---------------
+chip_consumers() { "$CTL" status --json | jq_py "d['collectors']['$1']['consumers']"; }
+CFG=$("$CTL" get config)
+REV=$(jq_py 'd["config"]["revision"]' <<<"$CFG")
+jq_py 'd["config"]["settings"]' <<<"$CFG" >"$T/s3.json"
+python3 - "$T/s3.json" <<'PY'
+import json, sys
+p = sys.argv[1]; d = json.load(open(p))
+chips = [c for z in ("left", "center", "right") for c in d["bar_layout"][z]]
+cpu = next(c for c in chips if c["module"] == "cpu")
+for z in ("left", "center", "right"):
+    d["bar_layout"][z] = [c for c in d["bar_layout"][z] if c is not cpu]
+d["bar_layout"]["center"].insert(0, cpu)              # moved to another zone
+json.dump(d, open(p + ".moved", "w"))
+for z in ("left", "center", "right"):                  # removed, MPRIS chip too
+    d["bar_layout"][z] = [c for c in d["bar_layout"][z] if c["module"] not in ("cpu", "mpris")]
+d["enable_mpris"] = False
+json.dump(d, open(p + ".removed", "w"))
+PY
+check "apply: chip moved to the Center zone" 0 "$(ctl_code config apply --base "$REV" --settings "$T/s3.json.moved")"
+check "moved chip lands first in Center" cpu "$("$CTL" get config | jq_py 'd["config"]["settings"]["bar_layout"]["center"][0]["module"]')"
+check "moved chip keeps a consumer" 1 "$(chip_consumers cpu)"
+REV=$("$CTL" get config | jq_py 'd["config"]["revision"]')
+check "apply: cpu and mpris chips removed" 0 "$(ctl_code config apply --base "$REV" --settings "$T/s3.json.removed")"
+check "removed chip: cpu consumers 0" 0 "$(chip_consumers cpu)"
+check "removed chip: cpu collector stopped" false "$("$CTL" status --json | jq_py 'd["collectors"]["cpu"]["active"]')"
+check "MPRIS off + no chip: mpris consumers 0" 0 "$(chip_consumers mpris)"
+check "MPRIS off + no chip: no players tracked" 0 "$("$CTL" status --json | jq_py 'd["mpris"]["players"]')"
+REV=$("$CTL" get config | jq_py 'd["config"]["revision"]')
+check "apply: chip added back" 0 "$(ctl_code config apply --base "$REV" --settings "$T/s3.json.moved")"
+check "re-added chip: cpu consumers 1" 1 "$(chip_consumers cpu)"
+check "stale base after Apply → conflict 4" 4 "$(ctl_code config apply --base "$REV" --settings "$T/s3.json.removed")"
+check "generation must be rNNNNNN → 2" 2 "$(ctl_code call config.apply "{\"base_revision\":$REV,\"generation\":\"../x\"}")"
+check "settings panel without a compositor → 3" 3 "$(ctl_code panel open settings --view bar)"
+
+# --- Pacote 3D: victoria-action routes Settings and the wallpaper picker ------------
+(
+    A="$T/action"
+    mkdir -p "$A/home/.config" "$A/bin"
+    ln -s "$T/mango" "$A/home/.config/mango"
+    printf 'rust\n' >"$T/mango/local/bar-backend"
+    cat >"$A/bin/victoria-ctl" <<'SH'
+#!/bin/sh
+echo "ctl $*" >>"$ACTION_LOG"
+exit 3
+SH
+    cat >"$A/bin/victoria-settings" <<'SH'
+#!/bin/sh
+echo "settings $*" >>"$ACTION_LOG"
+SH
+    chmod +x "$A/bin/"*
+    export ACTION_LOG="$A/log" HOME="$A/home" PATH="$A/bin:$PATH"
+    script="$ROOT/../scripts/victoria-action.sh"
+    bash "$script" wallpaper && bash "$script" settings bar && bash "$script" shortcuts || exit 21
+    expected=$'ctl panel open wallpaper\nsettings --wallpaper\nctl panel open settings --view bar\nsettings --view bar\nctl panel open settings --view shortcuts\nsettings --view shortcuts'
+    [[ "$(cat "$A/log")" == "$expected" ]] || { cat "$A/log"; exit 22; }
+    bash "$script" settings 'x;id' 2>/dev/null; [[ $? -eq 2 ]] || exit 23
+    rm -f "$T/mango/local/bar-backend"
+)
+check "victoria-action: settings/wallpaper → victoria-settings (argv only)" 0 $?
 
 # --- refcount 0 → 1 → 0 through a lease ------------------------------------------
 S=$("$CTL" status --json)
