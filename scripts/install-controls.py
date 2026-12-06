@@ -57,7 +57,10 @@ def install():
             (r'^bind=SUPER,v,spawn_shell,cliphist list[^\n]*$', f'bind=SUPER,v,spawn,{opener} clipboard'),
             (r'^bind=SUPER,v,spawn,python3 ~/\.config/mango/scripts/clipboard-picker\.py\s*$', f'bind=SUPER,v,spawn,{opener} clipboard'),
             (r'^bind=SUPER,d,spawn,rofi -show drun -theme ~/\.config/mango/config/rofi/theme\.rasi\s*$', f'bind=SUPER,d,spawn,{opener} launcher'),
-            (r'^bind=SUPER,f,spawn,waypaper\s*$', 'bind=SUPER,f,spawn,~/.config/mango/scripts/wallpaper-picker.sh'),
+            (r'^bind=SUPER,f,spawn,waypaper\s*$', f'bind=SUPER,f,spawn,{opener} wallpaper'),
+            # The action picks victoria-settings --wallpaper on the Rust bar and
+            # still falls back to wallpaper-picker.sh on the legacy bars.
+            (r'^bind=SUPER,f,spawn,~/\.config/mango/scripts/wallpaper-picker\.sh\s*$', f'bind=SUPER,f,spawn,{opener} wallpaper'),
             # "/" lands on Super+Q (ABNT2) or Super+7 (de, pt); F1 is the same key everywhere.
             (r'^bind=SUPER,slash,spawn,python3 ~/\.config/mango/scripts/victoria-controls\.py --shortcuts\s*$', f'bind=SUPER,F1,spawn,{opener} shortcuts'),
             (r'^bind=SUPER,slash,spawn,~/\.config/mango/scripts/victoria-open\.sh shortcuts\s*$', f'bind=SUPER,F1,spawn,{opener} shortcuts'),
