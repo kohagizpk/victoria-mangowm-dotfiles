@@ -6,6 +6,10 @@
 # processes of *this* Wayland session matching an exact Victoria command line
 # (installations older than these records), are ever stopped.
 
+# Login sessions often start without ~/.local/bin in PATH; the Rust shell
+# (installer/deploy.py rust) links victoria-ctl/daemon/panels/settings there.
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH"; export PATH ;; esac
+
 victoria_root="$HOME/.config/mango"
 # The scripts next to this library (the deployed tree, or a checkout under test).
 victoria_scripts="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"

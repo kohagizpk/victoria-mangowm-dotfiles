@@ -11,6 +11,9 @@
 # 0 success, 2 invalid usage, 4 conflict, 5 resource unavailable.
 # Nothing here evaluates text as shell code.
 set -u
+# Login sessions often start without ~/.local/bin in PATH; the Rust shell
+# (installer/deploy.py rust) links victoria-ctl/daemon/panels/settings there.
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH"; export PATH ;; esac
 root="$HOME/.config/mango"
 scripts="$root/scripts"
 current="$root/local/current"

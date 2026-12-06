@@ -254,6 +254,21 @@ done
         self.assertIn('releases/<build-id>', r.stdout)
         self.assertFalse((self.home / 'unexpected').exists())
 
+    def test_session_scripts_find_the_rust_shell_without_local_bin_in_path(self):
+        # Mango's login PATH lacks ~/.local/bin; binds and the bar must still
+        # reach the Rust binaries installed there.
+        local_bin = self.home / '.local/bin'
+        local_bin.mkdir(parents=True)
+        ctl = local_bin / 'victoria-ctl'
+        ctl.write_text('#!/bin/sh\necho "$@" >> "$HOME/ctl-args"\n')
+        ctl.chmod(0o755)
+        (self.home / '.config/mango/local').mkdir(parents=True)
+        (self.home / '.config/mango/local/bar-backend').write_text('rust\n')
+        self.run_bash(f'bash "{ROOT}/scripts/victoria-action.sh" wallpaper')
+        self.assertEqual((self.home / 'ctl-args').read_text(), 'panel open wallpaper\n')
+        r = self.run_bash(f'. "{ROOT}/scripts/victoria-session.sh"; command -v victoria-ctl')
+        self.assertEqual(r.stdout.strip(), str(ctl))
+
     def test_shell_syntax(self):
         for script in ROOT.rglob('*.sh'):
             subprocess.run(['bash', '-n', str(script)], check=True, capture_output=True)
