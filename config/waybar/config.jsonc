@@ -133,7 +133,7 @@
     "custom/power": {
         "format": "⏻",
         "tooltip": false,
-        "on-click": "wlogout",
+        "on-click": "~/.config/mango/scripts/victoria-action.sh logout-confirm",
         "on-click-right": "python3 ~/.config/mango/scripts/session-controls.py poweroff",
         "on-click-middle": "python3 ~/.config/mango/scripts/session-controls.py reboot"
     },

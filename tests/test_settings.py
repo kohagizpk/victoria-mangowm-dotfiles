@@ -150,11 +150,66 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(actual['positionY'],'bottom')
         self.assertEqual(actual['timeout'],12)
         self.assertEqual(actual['image-visibility'],'never')
-        self.assertIn('blur_optimized=0',(self.local/'custom.conf').read_text())
-        self.assertIn('animation_duration_open=210',(self.local/'custom.conf').read_text())
-        self.assertIn('env=XCURSOR_SIZE,40',(self.mango/'env.conf').read_text())
-        self.assertIn('env=LANGUAGE,en',(self.mango/'env.conf').read_text())
+        # Managed values go into the current generation; personal and versioned files stay as they were.
+        self.assertEqual((self.local/'custom.conf').read_text(),'blur_optimized=0\n')
+        appearance=(self.local/'current/appearance.conf').read_text()
+        self.assertIn('animation_duration_open=210',appearance)
+        self.assertIn('env=XCURSOR_SIZE,40',appearance)
+        self.assertIn('blur=0',appearance)
+        self.assertEqual((self.mango/'env.conf').read_text(),'env=XCURSOR_SIZE,24\nenv=LANGUAGE,en\n')
+        self.assertEqual((self.mango/'autostart.sh').read_text(),'#!/bin/sh\nexport XCURSOR_SIZE=24\n')
         self.assertEqual(settings.read_settings(),values)
+
+    def test_apply_leaves_git_checkout_clean(self):
+        # BUG-07/14/18: Apply and the palette write only to ignored local/.
+        import shutil
+        shutil.rmtree(self.mango)
+        shutil.copytree(ROOT/'config/mango',self.mango)
+        shutil.copytree(ROOT/'config/waybar',self.mango/'waybar')
+        git=['git','-C',str(self.mango),'-c','user.name=t','-c','user.email=t@example.invalid','-c','commit.gpgsign=false']
+        env=dict(os.environ,HOME=str(self.home),GIT_CONFIG_NOSYSTEM='1')
+        subprocess.run(git[:3]+['init','-q'],check=True,env=env)
+        subprocess.run(git+['add','-A'],check=True,env=env)
+        subprocess.run(git+['commit','-qm','base'],check=True,env=env)
+        values=dict(settings.DEFAULTS,gaps=14,animation_speed='fast',cursor_size=32)
+        with patch.object(settings,'check_mango'),patch.object(settings,'reload_ui'),patch.dict(os.environ,{'WAYLAND_DISPLAY':'','HOME':str(self.home)}):
+            settings.save_appearance(values)
+            settings.save_appearance(dict(values,gaps=6))
+        status=subprocess.run(git+['status','--porcelain','--ignored=no'],capture_output=True,text=True,check=True,env=env).stdout
+        self.assertEqual(status,'')
+        self.assertTrue((self.local/'current').is_symlink())
+        self.assertTrue((self.local/'previous').is_symlink())
+        self.assertIn('blur=0',(self.local/'current/appearance.conf').read_text())
+        self.assertRegex((self.mango/'config.conf').read_text(),r'(?m)^blur=0$')
+        self.assertRegex((self.mango/'config.conf').read_text(),r'(?m)^blur_layer=0$')
+
+    def test_mango_errors_in_sourced_files_fail_validation(self):
+        # mango -p exits 0 for an unknown key inside a sourced file; the output decides.
+        fake=self.home/'bin';fake.mkdir()
+        (fake/'mango').write_text('#!/bin/sh\nprintf "\\033[31m[ERROR]\\033[0m: Unknown keyword: bad\\n" >&2\nexit 0\n')
+        (fake/'mango').chmod(0o755)
+        (self.mango/'config.conf').write_text('source=./local/custom.conf\n')
+        with patch.dict(os.environ,{'PATH':f'{fake}:'+os.environ['PATH']}):
+            with self.assertRaisesRegex(RuntimeError,'Unknown keyword: bad'):
+                settings.check_mango()
+            (fake/'mango').write_text('#!/bin/sh\necho parsed\nexit 0\n')
+            settings.check_mango()
+
+    def test_preexisting_user_errors_do_not_block_but_new_ones_do(self):
+        fake=self.home/'bin2';fake.mkdir()
+        (fake/'mango').write_text('#!/bin/sh\ngrep -h "^bad" "$2" | while read -r line; do\n'
+                                  '  printf "[ERROR]: Unknown keyword: %s\\n╰─[Index] %s:1\\n   ╰─%s\\n" "${line%%=*}" "$2" "$line"; done\nexit 0\n')
+        (fake/'mango').chmod(0o755)
+        live=self.mango/'config.conf';live.write_text('bad_typo=1\n')
+        candidate=self.home/'candidate.conf'
+        with patch.dict(os.environ,{'PATH':f'{fake}:'+os.environ['PATH']}):
+            candidate.write_text('bad_typo=1\ngood=1\n')
+            settings.check_mango(candidate)
+            candidate.write_text('bad_typo=1\nbad_new=2\n')
+            with self.assertRaisesRegex(RuntimeError,'bad_new'):
+                settings.check_mango(candidate)
+            known=settings.generation.mango_errors(live)[1]
+            settings.check_mango(known=known)
 
     def test_monitor_positions_respect_scale(self):
         from monitors import Mode

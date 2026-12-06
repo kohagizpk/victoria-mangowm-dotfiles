@@ -40,8 +40,10 @@ def state(_):
 
 
 def save(values):
-    backend.save_appearance(values)
-    return backend.read_settings()
+    # Keys set by hand in local/custom.conf win over Settings (loaded later):
+    # report them so the panel can say why a change seems to have no effect.
+    shadowed = backend.save_appearance(values) or []
+    return {'settings': backend.read_settings(), 'warnings': list(shadowed)}
 
 
 def setup(choice):

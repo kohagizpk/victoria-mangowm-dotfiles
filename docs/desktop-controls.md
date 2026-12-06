@@ -54,7 +54,7 @@ that are already playing or recording. Waybar keeps the GTK4 audio and media pan
 ## Clipboard
 
 The Quickshell panel lists up to 300 cliphist entries with search and thumbnails for
-images (rendered once into `~/.cache/victoria/clipboard-thumbs`). Enter copies, Delete or
+images (decoded one by one with size limits into `~/.cache/victoria/clipboard-thumbs/<database-id>`). Enter copies, Delete or
 middle-click removes an entry, and the bin button erases the history after confirmation.
 Escape closes without changing the clipboard.
 

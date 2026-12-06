@@ -100,7 +100,7 @@ def main(mode):
             scroll=Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,vexpand=True);scroll.set_child(self.content);self.box.append(scroll)
             self.status=Gtk.Label(xalign=0,wrap=True);self.box.append(self.status)
             colors={'background':'#17151b','foreground':'#eeeeee','color5':'#b18aa6'}
-            try:colors.update(dict(re.findall(r'@define-color\s+(\w+)\s+(#[0-9a-fA-F]{6});',(Path.home()/'.config/mango/waybar/colors.css').read_text())))
+            try:colors.update(dict(re.findall(r'@define-color\s+(\w+)\s+(#[0-9a-fA-F]{6});',next(p for p in (Path.home()/'.config/mango/local/current/waybar-colors.css',Path.home()/'.config/mango/waybar/colors.css') if p.exists()).read_text())))
             except OSError:pass
             css='window.background {background: @background; color: @foreground;} label {color: @foreground;} scale highlight {background: @color5;} dropdown button {border-radius: 10px;} scale trough {min-height: 6px;} .heading {font-size: 16px; font-weight: bold;}'
             for name,value in colors.items():css=css.replace('@'+name,value)
@@ -147,13 +147,13 @@ def main(mode):
             if index>=len(devices):return
             device=devices[index];self.edited=time.monotonic()
             def work():
-                pactl('set-default-source' if mode=='mic' else 'set-default-sink',device['name'])
-                stream_type='source-outputs' if mode=='mic' else 'sink-inputs'
-                current=json.loads(pactl('-f','json','list',stream_type))
-                for stream in current:
-                    try:pactl('move-source-output' if mode=='mic' else 'move-sink-input',stream['index'],device['name'])
-                    except RuntimeError:pass # A stream may finish during the move.
-            self.job(work,lambda _:self.status.set_text('Microphone updated' if mode=='mic' else 'Output device updated'))
+                # Each stream is moved and verified on its own (audio_routing).
+                import audio_routing
+                return audio_routing.switch(mode,device['name'])
+            def done(result):
+                import audio_routing
+                self.status.set_text(audio_routing.summary(result) if result else '')
+            self.job(work,done)
         def render(self,data):
             devices,default,streams=data
             selected=next((d for d in devices if d['name']==default),None)

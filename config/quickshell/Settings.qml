@@ -44,7 +44,12 @@ PanelWindow {
     function set(key, value) { const d = Object.assign({}, draft); d[key] = value; draft = d }
     function merge(values) { draft = Object.assign({}, draft, values) }
     function say(text, error) { status = text; statusError = error === true }
-    function close() { app.settingsPage = "" }
+    // BUG-06: closing with unsaved changes asks first (Save / Discard / Keep editing).
+    property bool confirmClose: false
+    property var warnings: []
+    function close() { if (dirty) confirmClose = true; else forceClose() }
+    function forceClose() { confirmClose = false; app.settingsPage = "" }
+    function discard() { draft = Object.assign({}, saved); say("") }
     function load() {
         cli.call("state", undefined, r => {
             if (!r.ok) { say(r.error, true); return }
@@ -54,13 +59,19 @@ PanelWindow {
             setup.reset()
         })
     }
-    function apply() {
+    function apply(then) {
         say("Applying…")
         cli.call("save", draft, r => {
             if (!r.ok) { say(r.error, true); return }
-            saved = r.data
-            draft = Object.assign({}, r.data)
-            say("Applied. Mango, the bar and notifications reloaded.")
+            const settings = r.data.settings || r.data
+            saved = settings
+            draft = Object.assign({}, settings)
+            warnings = r.data.warnings || []
+            if (warnings.length)
+                say("Applied, but local/custom.conf overrides: " + warnings.join(", ") + ". Remove those lines to let Settings control them.", true)
+            else
+                say("Applied. Mango, the bar and notifications reloaded.")
+            if (then) then()
         })
     }
 
@@ -163,7 +174,7 @@ PanelWindow {
         color: win.app.bg
         border.color: Qt.alpha(win.app.accent, 0.5)
         focus: true
-        Keys.onEscapePressed: win.close()
+        Keys.onEscapePressed: win.confirmClose ? (win.confirmClose = false) : win.close()
 
         RowLayout {
             anchors.fill: parent
@@ -264,22 +275,74 @@ PanelWindow {
                     spacing: 10
                     Text {
                         Layout.fillWidth: true
-                        text: win.status || (win.settingsPages.indexOf(win.page) < 0 ? "" : win.dirty ? "You have unsaved changes." : "Changes apply when you press Apply.")
+                        text: win.status || (win.dirty ? (win.settingsPages.indexOf(win.page) < 0 ? "Unsaved changes on another page — apply or discard them." : "You have unsaved changes.")
+                                             : win.settingsPages.indexOf(win.page) < 0 ? "" : "Changes apply when you press Apply.")
                         color: win.statusError ? "#ff8080" : win.app.fg
                         opacity: win.statusError ? 1 : 0.55
                         elide: Text.ElideRight
                         font.family: "JetBrainsMono Nerd Font"; font.pixelSize: 11
                     }
-                    Button { visible: win.dirty; text: "Discard"; onClicked: { win.draft = Object.assign({}, win.saved); win.say("") } }
+                    Button { visible: win.dirty; text: "Discard"; onClicked: win.discard() }
                     Button {
                         text: cli.busy ? "Working…" : "Apply"
                         selected: win.dirty
                         enabled: win.dirty && !cli.busy
                         opacity: enabled ? 1 : 0.45
-                        visible: win.settingsPages.indexOf(win.page) >= 0
+                        // The pending draft stays reachable from every page.
+                        visible: win.dirty || win.settingsPages.indexOf(win.page) >= 0
                         onClicked: win.apply()
                     }
                     Button { text: "×"; implicitWidth: 32; onClicked: win.close() }
+                }
+            }
+        }
+    }
+
+    // Global dirty banner: visible on every page while the draft differs.
+    Rectangle {
+        visible: win.dirty && !win.confirmClose
+        anchors { top: parent.top; horizontalCenter: parent.horizontalCenter; topMargin: 10 }
+        width: bannerRow.implicitWidth + 24; height: 34; radius: 17
+        color: Qt.alpha(win.app.accent, 0.22)
+        border.color: Qt.alpha(win.app.accent, 0.6)
+        RowLayout {
+            id: bannerRow
+            anchors.centerIn: parent
+            spacing: 10
+            Text { text: "● Unsaved changes"; color: win.app.fg; font.family: "JetBrainsMono Nerd Font"; font.pixelSize: 11 }
+            Button { text: "Discard"; implicitHeight: 24; onClicked: win.discard() }
+            Button { text: "Apply"; implicitHeight: 24; selected: true; enabled: !cli.busy; onClicked: win.apply() }
+        }
+    }
+
+    // Close confirmation while the draft is dirty.
+    Rectangle {
+        anchors.fill: parent
+        radius: 24
+        visible: win.confirmClose
+        color: Qt.alpha(win.app.bg, 0.86)
+        MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onClicked: {} }
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 80, 460); height: confirmColumn.implicitHeight + 36
+            radius: 18
+            color: win.app.bg
+            border.color: Qt.alpha(win.app.accent, 0.6)
+            ColumnLayout {
+                id: confirmColumn
+                anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
+                spacing: 12
+                Text { text: "Save your changes?"; color: win.app.fg; font.family: "JetBrainsMono Nerd Font"; font.pixelSize: 15; font.bold: true }
+                Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; opacity: 0.7; color: win.app.fg
+                       font.family: "JetBrainsMono Nerd Font"; font.pixelSize: 11
+                       text: "Some settings were changed but not applied. Closing now would lose them." }
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight
+                    spacing: 8
+                    Button { text: "Keep editing"; onClicked: win.confirmClose = false }
+                    Button { text: "Discard"; onClicked: { win.discard(); win.forceClose() } }
+                    Button { text: cli.busy ? "Working…" : "Save"; selected: true; enabled: !cli.busy
+                             onClicked: win.apply(() => { if (!win.dirty && !win.statusError) win.forceClose(); else win.confirmClose = false }) }
                 }
             }
         }

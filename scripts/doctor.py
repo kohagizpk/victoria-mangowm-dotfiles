@@ -27,10 +27,18 @@ def main():
     qml_dirs += [Path('/usr/lib/qt6/qml'), Path('/usr/lib64/qt6/qml'), Path('/run/current-system/sw/lib/qt-6/qml')]
     check(any((d / 'Qt5Compat/GraphicalEffects').is_dir() for d in qml_dirs), 'Qt5Compat QML module',
           'Install qt6-5compat (Arch), qt6-qt5compat (Fedora) or kdePackages.qt5compat (NixOS) for the wallpaper picker.')
-    for name in ('config.conf', 'colors.conf', 'local/custom.conf', 'waybar/config.jsonc', 'waybar/colors.css',
-                 'config/rofi/colors.rasi', 'config/fuzzel.ini'):
+    for name in ('config.conf', 'local/custom.conf', 'local/monitor.conf', 'waybar/config.jsonc'):
         path = mango / name
         check(path.is_file(), name, 'Run ./install.sh --config-only.')
+    # Generated files live in the current generation (local/current -> generations/rNNNNNN).
+    current = mango / 'local/current'
+    check(current.is_symlink() and current.is_dir(), 'local/current generation',
+          'Run python3 ~/.config/mango/scripts/victoria_generation.py ensure (or log in again).')
+    for name in ('colors.conf', 'appearance.conf', 'input.conf', 'waybar-colors.css', 'rofi-colors.rasi', 'fuzzel.ini',
+                 'wlogout/layout'):
+        check((current / name).is_file(), f'local/current/{name}', 'Run bash ~/.config/mango/scripts/wallust-reload.sh.')
+    recovery = Path.home() / '.local/lib/victoria-recovery/rollback-victoria.sh'
+    check(recovery.is_file(), 'recovery tool', 'Run ./install.sh --config-only to install ~/.local/lib/victoria-recovery.')
     for name in ('victoria-generation', 'victoria-colors.fish', 'sequences'):
         check((cache / name).is_file(), f'Wallust {name}', 'Run bash ~/.config/mango/scripts/wallust-reload.sh; see ~/.cache/wallust/victoria.log (or your XDG cache directory).')
     for version in (3, 4):

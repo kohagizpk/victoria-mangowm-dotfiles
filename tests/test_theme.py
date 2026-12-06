@@ -82,12 +82,12 @@ for template in config['templates'].values():
         self.assertTrue((self.cache / 'sequences').read_bytes().startswith(b'\x1b]4;0;'))
         self.assertIn('fish_color_command', (self.cache / 'victoria-colors.fish').read_text())
         self.assertTrue((self.cache / 'victoria-generation').exists())
-        self.assertIn('focus_color=0x', (self.mango / 'colors.conf').read_text())
-        self.assertNotIn('{{', (self.mango / 'waybar/colors.css').read_text())
+        self.assertIn('focus_color=0x', (self.mango / 'local/current/colors.conf').read_text())
+        self.assertNotIn('{{', (self.mango / 'local/current/waybar-colors.css').read_text())
         self.assertTrue((self.home / '.config/fish/conf.d/victoria-wallust.fish').is_file())
-        self.assertIn('background=111827f2', (self.mango / 'config/fuzzel.ini').read_text())
-        self.assertIn('normal-background: #111827', (self.mango / 'config/rofi/colors.rasi').read_text())
-        self.assertIn('@define-color background #111827', (self.home / '.config/wlogout/colors.css').read_text())
+        self.assertIn('background=111827f2', (self.mango / 'local/current/fuzzel.ini').read_text())
+        self.assertIn('normal-background: #111827', (self.mango / 'local/current/rofi-colors.rasi').read_text())
+        self.assertIn('@define-color background #111827', (self.mango / 'local/current/wlogout/colors.css').read_text())
         theme = self.home / '.config/spotifast/themes/Victoria Wallust.json'
         self.assertFalse(theme.is_symlink())
         palette = json.loads(theme.read_text())
@@ -135,12 +135,12 @@ for template in config['templates'].values():
 
     def test_failed_or_incomplete_render_keeps_previous_palette(self):
         self.run_theme('setup'); self.run_theme('apply', '--install')
-        before = (self.mango / 'waybar/colors.css').read_bytes()
+        before = (self.mango / 'local/current/waybar-colors.css').read_bytes()
         generation = (self.cache / 'victoria-generation').read_bytes()
         for code in (0, 1):
             self.mock('wallust', f'#!/bin/sh\nexit {code}\n')
             self.run_theme('apply', '--install', success=False)
-            self.assertEqual((self.mango / 'waybar/colors.css').read_bytes(), before)
+            self.assertEqual((self.mango / 'local/current/waybar-colors.css').read_bytes(), before)
             self.assertEqual((self.cache / 'victoria-generation').read_bytes(), generation)
 
     def test_install_does_not_query_active_session(self):
@@ -175,10 +175,10 @@ for template in config['templates'].values():
         (local / 'settings.json').write_text(json.dumps({'color_mode':'fixed', 'accent':'#AABBCC'}))
         self.mock('wallust', '#!/bin/sh\necho unexpected > "$HOME/unexpected-wallust"; exit 99\n')
         self.run_theme('apply', '--install')
-        self.assertIn('#AABBCC', (self.mango / 'waybar/colors.css').read_text())
+        self.assertIn('#AABBCC', (self.mango / 'local/current/waybar-colors.css').read_text())
         image = self.home / 'new wallpaper.jpg'; image.touch()
         self.run_theme('apply', str(image))
-        self.assertIn('#AABBCC', (self.mango / 'waybar/colors.css').read_text())
+        self.assertIn('#AABBCC', (self.mango / 'local/current/waybar-colors.css').read_text())
         self.assertFalse((self.home / 'unexpected-wallust').exists())
         palette = json.loads((self.home / '.config/spotifast/themes/Victoria Wallust.json').read_text())
         self.assertEqual(palette['colors']['accent'], '#AABBCC')
@@ -219,7 +219,7 @@ for template in config['templates'].values():
         (self.bin / 'wallust').unlink(); (self.bin / 'wallust').symlink_to(binary)
         self.run_theme('setup'); self.run_theme('apply', '--install', str(image))
         self.assertTrue((self.cache / 'victoria-generation').is_file())
-        self.assertIn('focus_color=0x', (self.mango / 'colors.conf').read_text())
+        self.assertIn('focus_color=0x', (self.mango / 'local/current/colors.conf').read_text())
 
     def test_css_with_native_gtk_parser(self):
         library = ctypes.util.find_library('gtk-3')

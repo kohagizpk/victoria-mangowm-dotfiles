@@ -44,7 +44,7 @@ def choose(rows):
                     if serial[0]!=generation:return
                     try:
                         decoded=subprocess.run(['cliphist','decode'],input=row+b'\n',capture_output=True,timeout=15)
-                        if decoded.returncode:return
+                        if decoded.returncode or not decoded.stdout or len(decoded.stdout)>32*1024*1024:return
                         loader=GdkPixbuf.PixbufLoader()
                         def size_ready(loader,w,h):
                             scale=min(72/w,54/h,1);loader.set_size(max(1,int(w*scale)),max(1,int(h*scale)))

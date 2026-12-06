@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Io
 import Quickshell.Services.Pipewire
 
 // Output mixer (mic: false) or input mixer (mic: true), live from PipeWire.
@@ -40,10 +41,16 @@ Item {
     function select(device) {
         if (mic) Pipewire.preferredDefaultAudioSource = device
         else Pipewire.preferredDefaultAudioSink = device
-        // Move streams that are already playing/recording, like the old mixer did.
-        app.command(["sh", "-c", mic
-            ? 'pactl list short source-outputs | cut -f1 | xargs -r -I{} pactl move-source-output {} "$1"'
-            : 'pactl list short sink-inputs | cut -f1 | xargs -r -I{} pactl move-sink-input {} "$1"', "sh", device.name])
+        // Move streams that are already playing/recording, one by one, each verified
+        // (scripts/audio_routing.py); no shell pipeline, the device name stays one argv.
+        routeProc.command = ["python3", view.app.home + "/.config/mango/scripts/audio_routing.py", "switch", mic ? "mic" : "output", device.name]
+        routeProc.running = true
+    }
+
+    property string routeStatus: ""
+    Process {
+        id: routeProc
+        stdout: StdioCollector { onStreamFinished: { try { const r = JSON.parse(text); view.routeStatus = r.error || r.message || "" } catch (e) { view.routeStatus = "" } } }
     }
 
     // Binds every listed node so volume/mute are live and writable.
@@ -76,6 +83,15 @@ Item {
             }
 
             Section { text: view.mic ? "INPUT DEVICES" : "OUTPUT DEVICES"; visible: view.devices.length > 1 }
+            Text {
+                // Result of the last device switch: moved, failed or vanished streams.
+                visible: view.routeStatus.length > 0
+                Layout.fillWidth: true
+                text: view.routeStatus
+                wrapMode: Text.WordWrap
+                color: view.app.fg; opacity: 0.6
+                font.family: "JetBrainsMono Nerd Font"; font.pixelSize: 10
+            }
             Repeater {
                 model: view.devices.length > 1 ? view.devices : []
                 Rectangle {

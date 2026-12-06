@@ -51,8 +51,10 @@ class DeploymentTests(unittest.TestCase):
             self.assertNotIn('pt_BR', environment)
             for name, value in [('LANG', 'C.UTF-8'), ('LC_ALL', 'C.UTF-8'), ('LANGUAGE', 'en'), ('LC_MESSAGES', 'C.UTF-8'), ('LC_TIME', 'C.UTF-8')]:
                 self.assertEqual(environment.count(f'env={name},{value}'), 1)
-            self.assertIn('xkb_rules_layout=br', (mango / 'local/input.conf').read_text())
-            self.assertNotIn('xkb_rules_variant=', (mango / 'local/input.conf').read_text())
+            # The old keyboard is adopted by the first generation (local/ only).
+            self.assertTrue((mango / 'local/current').is_symlink())
+            self.assertIn('xkb_rules_layout=br', (mango / 'local/current/input.conf').read_text())
+            self.assertNotIn('xkb_rules_variant=', (mango / 'local/current/input.conf').read_text())
             self.assertIn('DP-9', (mango / 'local/monitor.conf').read_text())
             self.assertEqual((mango / 'apps.conf').read_text(), 'START_BROWSER=1\n')
             self.assertTrue((mango / 'bind.conf').read_text().startswith('# personal bindings\n'))
@@ -64,6 +66,13 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual((mango / 'local/custom.conf').read_text(), 'gap_outer_horizontal=17\n')
         backups = list((self.home / 'state/victoria/backups').glob('install-*'))
         self.assertEqual(len(backups), 2)
+        # Section 5 snapshot before each deployment, checkable by the recovery tool.
+        snapshots = sorted(p.name for p in (self.home / '.local/state/victoria-backups').iterdir() if not p.name.startswith('.'))
+        self.assertEqual(len(snapshots), 2)
+        recovery = self.home / '.local/lib/victoria-recovery/rollback-victoria.sh'
+        self.assertTrue(recovery.stat().st_mode & 0o100)
+        check = subprocess.run(['bash', str(recovery), '--check', snapshots[0]], env=self.env, text=True, capture_output=True, timeout=60)
+        self.assertEqual(check.returncode, 0, check.stderr)
         self.assertTrue(any((b / '.config/mango/config.conf').read_text().startswith('xkb_rules_layout=br') for b in backups))
         import json
         notifications = json.loads((self.home / '.config/swaync/config.json').read_text())
@@ -83,6 +92,36 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue((self.home / '.local/share/icons/Animated-Mew-Cursor/index.theme').is_file())
         self.assertTrue((mango / 'config/terminal_configs/img_terminal/example.png').is_file())
         self.assertTrue((mango / 'scripts/waybar-cava.sh').stat().st_mode & 0o100)
+
+    def test_stow_symlinked_root(self):
+        # BUG-08: ~/.config/mango -> ~/dotfiles/mango/.config/mango (GNU Stow).
+        from test_theme import ThemeTests
+        theme = ThemeTests(); theme.setUp(); self.addCleanup(theme.doCleanups)
+        (self.bin / 'wallust').write_text((theme.bin / 'wallust').read_text())
+        real = self.home / 'dotfiles/mango/.config/mango'; real.mkdir(parents=True)
+        (self.home / 'dotfiles/.git').mkdir()
+        (real / 'local').mkdir()
+        (real / 'local/custom.conf').write_text('gaps_in=3\n')
+        (self.home / '.config').mkdir()
+        link = self.home / '.config/mango'
+        link.symlink_to('../dotfiles/mango/.config/mango')
+        for _ in range(2):
+            result = self.run_install('--config-only')
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), '../dotfiles/mango/.config/mango')
+        self.assertTrue((real / 'config.conf').is_file())
+        self.assertTrue((real / 'local/current').is_symlink())
+        self.assertEqual((real / 'local/custom.conf').read_text(), 'gaps_in=3\n')
+        self.assertFalse((self.home / 'forbidden').exists())
+
+    def test_symlinked_root_outside_home_is_refused(self):
+        outside = tempfile.TemporaryDirectory(prefix='victoria-outside-'); self.addCleanup(outside.cleanup)
+        (self.home / '.config').mkdir()
+        (self.home / '.config/mango').symlink_to(outside.name)
+        result = self.run_install('--config-only')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(Path(outside.name).iterdir()), [])
 
     def test_dry_run_and_diagnostic_are_read_only(self):
         before = sorted(str(p.relative_to(self.home)) for p in self.home.rglob('*'))

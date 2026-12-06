@@ -30,7 +30,7 @@ def resize_cursor(data,size):
 
 
 def prepare(home,mango,size):
-    text='\n'.join(p.read_text() for p in (mango/'config.conf',mango/'local/custom.conf') if p.exists())
+    text='\n'.join(p.read_text() for p in (mango/'config.conf',mango/'local/current/appearance.conf',mango/'local/custom.conf') if p.exists())
     matches=re.findall(r'^cursor_theme\s*=\s*(.+)$',text,re.M)
     if not matches:return 'Adwaita'
     theme=matches[-1].strip()

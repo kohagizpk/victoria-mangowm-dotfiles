@@ -48,13 +48,15 @@ ShellRoot {
     property bool weatherOn: false
     property string weatherCity: ""
     property var weather: null
-    Timer { interval: Math.max(5, root.wallInterval) * 60000; repeat: true; running: root.wallRotate && !root.locked
+    Timer { interval: Math.max(5, root.wallInterval) * 60000; repeat: true; running: root.wallRotate
         onTriggered: root.command(["bash", root.home + "/.config/mango/scripts/wallpaper-random.sh"]) }
-    // wttr.in, every 30 min, only when enabled in Settings → Bar & clock.
-    function refreshWeather() { if (weatherOn) { weatherProc.running = false; weatherProc.running = true } else weather = null }
-    onWeatherOnChanged: refreshWeather()
+    // wttr.in, every 30 min, only when enabled in Settings → Bar & clock *and* a
+    // city is set (BUG-19): an empty city made wttr.in geolocate the user's IP.
+    readonly property bool weatherActive: weatherOn && weatherCity.trim() !== ""
+    function refreshWeather() { if (weatherActive) { weatherProc.running = false; weatherProc.running = true } else { weatherProc.running = false; weather = null } }
+    onWeatherActiveChanged: refreshWeather()
     onWeatherCityChanged: refreshWeather()
-    Timer { interval: 1800000; repeat: true; running: root.weatherOn; onTriggered: root.refreshWeather() }
+    Timer { interval: 1800000; repeat: true; running: root.weatherActive; onTriggered: root.refreshWeather() }
     Process { id: weatherProc
         command: ["curl", "-fsS", "--max-time", "10", "https://wttr.in/" + encodeURIComponent(root.weatherCity.trim()) + "?format=j1"]
         stdout: StdioCollector { onStreamFinished: {
@@ -100,8 +102,11 @@ ShellRoot {
         stdout: SplitParser { onRead: line => { try { root.kbCurrent = JSON.parse(line).layout || "" } catch (e) {} } }
         onExited: kbRetry.start() }
     Timer { id: kbRetry; interval: 3000; onTriggered: kbWatch.running = true }
-    FileView { printErrors: false; path: root.home + "/.config/mango/local/input.conf"; watchChanges: true; onFileChanged: { reload(); root.refreshKeyboard() } }
-    // Focused monitor, streamed by Mango; new panels (OSD, launcher, lock) open there.
+    // Every generation swap rewrites local/current.revision; a watch on a file behind
+    // the local/current symlink would keep following the previous generation.
+    FileView { printErrors: false; path: root.home + "/.config/mango/local/current.revision"; watchChanges: true
+        onFileChanged: { reload(); root.refreshKeyboard(); paletteFile.reload() } }
+    // Focused monitor, streamed by Mango; new panels (OSD, launcher) open there.
     property string activeMonitor: ""
     readonly property var activeScreen: Quickshell.screens.find(s => s.name === activeMonitor) || Quickshell.screens[0]
     Process { id: monWatch; running: true; command: ["mmsg", "watch", "all-monitors"]
@@ -147,15 +152,11 @@ ShellRoot {
     LazyLoader { active: root.launcherOpen; Launcher { app: root } }
     LazyLoader { active: root.clipboardOpen; Clipboard { app: root } }
 
-    // ---------- Lock screen (Lock.qml) ----------
-    // Always instantiated: destroying a WlSessionLock while locked would leave Mango locked.
-    property bool locked: false
-    property bool lockSecure: false
-    property string wallpaper: ""
-    FileView { printErrors: false; path: root.home + "/.local/state/victoria/last-wallpaper"; watchChanges: true
-        onFileChanged: reload(); onLoaded: root.wallpaper = text().trim() }
-    onLockedChanged: if (locked) { popup = ""; settingsPage = ""; launcherOpen = false; clipboardOpen = false; refreshProfile() }
-    Lock { app: root }
+    // Locking is hyprlock's job for every bar (BUG-05): see session-controls.py lock.
+
+    // Readiness (wait-for-bar.sh): one bar surface per output.
+    property int barsReady: 0
+    readonly property string readiness: Quickshell.screens.length === 0 ? "headless" : barsReady >= Quickshell.screens.length ? "ready" : "starting"
 
     // US dates (Settings → Bar & clock): month first, weeks start on Sunday.
     readonly property bool usDates: prefs.date_format === "mdy"
@@ -168,7 +169,8 @@ ShellRoot {
     function audioNode(mic) { let n=mic ? source : sink; return n && n.audio ? n : null }
     function audioLabel(mic) { let n=audioNode(mic); return n ? Math.round(n.audio.volume*100)+"%" : "—" }
     function audioMuted(mic) { let n=audioNode(mic); return n ? n.audio.muted : false }
-    function volume(mic,delta) { let n=audioNode(mic); if(!n)return; let v=n.audio.volume; n.audio.volume=delta>0 ? Math.min(Math.max(1,v),v+0.02) : Math.max(0,v-0.02) }
+    // BUG-02: always within 0..100%, also when the device was above 100% already.
+    function volume(mic,delta) { let n=audioNode(mic); if(!n)return; let v=n.audio.volume; n.audio.volume=Math.max(0,Math.min(1,v+(delta>0?0.02:-0.02))) }
     function mute(mic) { let n=audioNode(mic); if(n)n.audio.muted=!n.audio.muted }
     function workspace(monitor,tag,toggle) {
         if(toggle)command(["sh","-c",'mmsg dispatch "focusmon,$1" && mmsg dispatch "toggleview,$2"',"sh",monitor,String(tag)])
@@ -183,7 +185,7 @@ ShellRoot {
     Notifications { id: notificationCenter; app: root; Component.onCompleted: root.notifications = notificationCenter }
     // The palette file is replaced atomically by theme.py, which inotify can miss;
     // theme.py therefore also calls the reloadPalette IPC after every render.
-    FileView { id: paletteFile; path: root.home+"/.config/mango/waybar/colors.css"; watchChanges: true; onFileChanged: reload(); onLoaded: { let c={}; let pattern=/@define-color\s+(\w+)\s+(#[0-9a-fA-F]{6})/g; let m; while((m=pattern.exec(text()))!==null)c[m[1]]=m[2]; if(c.background)root.palette=c } }
+    FileView { id: paletteFile; path: root.home+"/.config/mango/local/current/waybar-colors.css"; watchChanges: true; onFileChanged: reload(); onLoaded: { let c={}; let pattern=/@define-color\s+(\w+)\s+(#[0-9a-fA-F]{6})/g; let m; while((m=pattern.exec(text()))!==null)c[m[1]]=m[2]; if(c.background)root.palette=c } }
     Process { id: backendProc; running: true; command: ["python3",Qt.resolvedUrl("backend.py").toString().replace("file://","")]; stdout: SplitParser { onRead: line => { try {root.data=JSON.parse(line)}catch(e){console.warn(e)} } } onExited: backendRetry.start() }
     Timer { id: backendRetry; interval: 3000; onTriggered: backendProc.running = true }
     Process { id: tagWatch; running: true; command:["mmsg","watch","all-tags"]; stdout: SplitParser { onRead: line => {try{root.tags=JSON.parse(line).all_tags||[]}catch(e){}} } onExited: tagRetry.start() }
@@ -203,10 +205,8 @@ ShellRoot {
         function dndStatus():string {return root.dnd?"true":"false"}
         function clearNotifications():void {root.notifications.clearAll()}
         function notificationCount():string {return String(root.notifications.history.length)+" history, "+root.notifications.popups.length+" popups"}
-        // lock/unlock mirror hyprlock's signals; session-controls.py waits for lockStatus "locked".
-        function lock():void {root.locked=true}
-        function unlock():void {root.locked=false}
-        function lockStatus():string {return !root.locked?"unlocked":root.lockSecure?"locked":"pending"}
+        // "ready" once every output has its bar, "headless" without outputs.
+        function ready():string {return root.readiness}
         // e.g. call bar set weatherCity "\"Lisbon\"" — value is JSON.
         function set(key:string,value:string):void {if(root.quickKeys.indexOf(key)>=0){try{root.setQuick(key,JSON.parse(value))}catch(e){console.warn(e)}}}
         function get(key:string):string {return JSON.stringify(root[key])}
@@ -225,6 +225,8 @@ ShellRoot {
             WlrLayershell.namespace:"victoria-bar"
             // "Keep awake": one inhibitor on the first screen is enough.
             IdleInhibitor { window: bar; enabled: root.caffeine && bar.screen === Quickshell.screens[0] }
+            Component.onCompleted: root.barsReady++
+            Component.onDestruction: root.barsReady--
             property int gap: Math.max(4,root.prefs.bar_margin||0)
             property bool altClock:false
             IpcHandler {
@@ -273,7 +275,7 @@ ShellRoot {
                     BarChip { visible:root.weatherOn && root.weather!==null; text:root.weather?root.weather.icon+" "+root.weather.temp+"°":""; tip:root.weather?root.weather.area+" · "+root.weather.desc+" · feels "+root.weather.feels+"°":""; onClicked:openPopup("calendar") }
                     BarChip { visible:root.dnd || (root.notifications !== null && root.notifications.history.length>0); text:(root.dnd?"󰂛":"󰂚")+(root.notifications !== null && root.notifications.history.length?" "+root.notifications.history.length:""); tip:(root.dnd?"Do not disturb is on":"Notifications")+" · right-click toggles DND"; onClicked:button=>button===Qt.RightButton?root.setDnd(!root.dnd):openPopup("control") }
                     BarChip { text:"";tip:"Control center";onClicked:openPopup("control") }
-                    BarChip { text:"⏻";ink:root.accent;onClicked:button=>button===Qt.RightButton?root.script("session-controls.py",["poweroff"]):button===Qt.MiddleButton?root.script("session-controls.py",["reboot"]):root.command(["wlogout","-l",root.home+"/.config/wlogout/layout","-C",root.home+"/.config/wlogout/style.css"]) }
+                    BarChip { text:"⏻";ink:root.accent;onClicked:button=>button===Qt.RightButton?root.script("session-controls.py",["poweroff"]):button===Qt.MiddleButton?root.script("session-controls.py",["reboot"]):root.command([root.home+"/.config/mango/scripts/victoria-action.sh","logout-confirm"]) }
                 }
             }
         }

@@ -13,6 +13,12 @@ HOME = Path.home()
 ENV = dict(os.environ, LC_ALL='C', LANGUAGE='en')
 
 
+def themed(name, template):
+    """The current generation's themed file, else the read-only template."""
+    generated = HOME / '.config/mango/local/current' / name
+    return generated if generated.exists() else HOME / '.config/mango' / template
+
+
 def run(args, timeout=15):
     result = subprocess.run(args, capture_output=True, text=True, env=ENV, timeout=timeout)
     if result.returncode:
@@ -25,9 +31,9 @@ def choose(title, entries):
         raise RuntimeError('No available items.')
     labels = [' '.join(label.splitlines()) for label, _ in entries]
     if os.environ.get('VICTORIA_MENU') == 'fuzzel' or not shutil.which('rofi'):
-        args = ['fuzzel', '--dmenu', '--index', '--prompt', title + ': ', '--config', str(HOME / '.config/mango/config/fuzzel.ini')]
+        args = ['fuzzel', '--dmenu', '--index', '--prompt', title + ': ', '--config', str(themed('fuzzel.ini', 'config/fuzzel.ini'))]
     else:
-        args = ['rofi', '-dmenu', '-i', '-format', 'i', '-p', title, '-theme', str(HOME / '.config/mango/config/rofi/control-center.rasi')]
+        args = ['rofi', '-dmenu', '-i', '-format', 'i', '-p', title, '-theme', str(themed('rofi-control-center.rasi', 'config/rofi/control-center.rasi'))]
     result = subprocess.run(args, input='\n'.join(labels), text=True, capture_output=True, env=ENV)
     if result.returncode or not result.stdout.strip().isdigit(): return None
     index = int(result.stdout.strip())
@@ -88,6 +94,7 @@ def bluetooth():
 
 
 def audio(kind):
+    import audio_routing
     plural='sinks' if kind=='output' else 'sources'
     devices=json.loads(run(['pactl','--format=json','list',plural]))
     current=run(['pactl','get-default-sink' if kind=='output' else 'get-default-source'])
@@ -97,12 +104,10 @@ def audio(kind):
         entries.append((('● ' if item['name']==current else '')+item.get('description',item['name']),item['name']))
     selected=choose('Audio '+kind,entries)
     if selected:
-        run(['pactl','set-default-sink' if kind=='output' else 'set-default-source',selected])
-        # Move already-playing streams, rather than only affecting future apps.
-        stream_type='sink-inputs' if kind=='output' else 'source-outputs'
-        for stream in json.loads(run(['pactl','--format=json','list',stream_type])):
-            try:run(['pactl','move-sink-input' if kind=='output' else 'move-source-output',str(stream['index']),selected])
-            except RuntimeError:pass  # A stream can end between listing and moving.
+        # Default device plus every stream already playing/recording, each one verified.
+        result=audio_routing.switch('output' if kind=='output' else 'mic',selected)
+        if result['failed']:
+            raise RuntimeError(audio_routing.summary(result))
 
 
 def power():

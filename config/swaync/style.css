@@ -1,6 +1,6 @@
 /* Victoria: same palette, typography and rounded surfaces as Waybar. */
 @import url("/etc/xdg/swaync/style.css");
-@import url("../mango/waybar/colors.css");
+@import url("../mango/local/current/waybar-colors.css");
 :root {
   --cc-bg: alpha(@background, 0.96);
   --noti-border-color: alpha(@foreground, 0.13);

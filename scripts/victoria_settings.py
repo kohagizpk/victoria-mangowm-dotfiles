@@ -12,6 +12,8 @@ import stat
 import subprocess
 import tempfile
 
+import victoria_generation as generation
+
 HOME = Path.home()
 MANGO = HOME / '.config/mango'
 LOCAL = MANGO / 'local'
@@ -71,7 +73,7 @@ def atomic(path, text):
 def read_settings():
     data = dict(DEFAULTS)
     # Read existing compositor choices before a user has saved a profile.
-    for p in (MANGO / 'config.conf', LOCAL / 'custom.conf'):
+    for p in (MANGO / 'config.conf', LOCAL / 'current/appearance.conf', LOCAL / 'custom.conf'):
         if not p.exists():
             continue
         mapping = {'gap_inner_horizontal': 'gaps', 'border_px': 'border', 'border_radius': 'radius',
@@ -166,15 +168,68 @@ def restore(saved):
             atomic(p, content.decode())
 
 
-def check_mango():
-    command(['mango', '-c', str(MANGO / 'config.conf'), '-p'])
+def check_mango(config=None, baseline=None, known=None):
+    """Validate a configuration with Mango's parser (the live one by default).
+
+    A candidate is compared with the live config.conf: only errors it adds fail."""
+    if baseline is None and config is not None:
+        baseline = MANGO / 'config.conf'
+    generation.check_with_mango(config or MANGO / 'config.conf', baseline=baseline, known=known)
+
+
+def transaction(**kwargs):
+    """A local/current change validated by check_mango (looked up at call time)."""
+    return generation.Transaction(MANGO, validator=lambda path: check_mango(path), home=HOME, **kwargs)
+
+
+# Keys of the generated appearance.conf; a personal value for one of them in
+# local/custom.conf (loaded later) silently wins, so Apply reports it.
+MANAGED_KEYS = ('gap_inner_horizontal', 'gap_inner_vertical', 'gap_outer_horizontal', 'gap_outer_vertical',
+                'border_px', 'border_radius', 'unfocused_opacity', 'animations', 'layer_animations',
+                'shadows', 'layer_shadows', 'cursor_theme', 'cursor_size', 'sloppy_focus',
+                'trackpad_natural_scrolling', 'tap_to_click', 'repeat_rate', 'repeat_delay',
+                'animation_duration_move', 'animation_duration_open', 'animation_duration_tag',
+                'animation_duration_close', 'animation_duration_focus')
+
+
+def shadowed_settings(custom_text=None):
+    """Managed keys overridden by manual lines in local/custom.conf (outside the legacy block)."""
+    if custom_text is None:
+        p = LOCAL / 'custom.conf'
+        custom_text = p.read_text() if p.exists() else ''
+    custom_text, _block = generation.split_custom(custom_text)
+    found = re.findall(r'^\s*(\w+)\s*=', custom_text, re.M)
+    return sorted({key for key in found if key in MANAGED_KEYS})
+
+
+def appearance_conf(v, cursor_theme):
+    values = {
+        'gap_inner_horizontal': v['gaps'], 'gap_inner_vertical': v['gaps'],
+        'gap_outer_horizontal': v['gaps'], 'gap_outer_vertical': v['gaps'],
+        'border_px': v['border'], 'border_radius': v['radius'], 'unfocused_opacity': v['opacity'],
+        'animations': int(v['animations']), 'layer_animations': int(v['animations']),
+        # SceneFX #198 workaround: never re-enable blur from Settings.
+        'blur': 0, 'blur_layer': 0,
+        'shadows': int(v['shadows']), 'layer_shadows': int(v['shadows']),
+        'cursor_theme': cursor_theme, 'cursor_size': v['cursor_size'], 'sloppy_focus': int(v['focus_follows_mouse']),
+        'trackpad_natural_scrolling': int(v['natural_scroll']), 'tap_to_click': int(v['tap_to_click']),
+        'repeat_rate': v['repeat_rate'], 'repeat_delay': v['repeat_delay']}
+    speed = {'fast': 0.75, 'normal': 1, 'relaxed': 1.4}[v['animation_speed']]
+    values.update({f'animation_duration_{key}': round(value * speed) for key, value in
+                   {'move': 350, 'open': 280, 'tag': 250, 'close': 350, 'focus': 100}.items()})
+    body = generation.EMPTY_MEMBERS['appearance.conf']
+    body += ''.join(f'{key}={value}\n' for key, value in values.items())
+    # The compositor exports these to every process it starts from now on.
+    body += f'env=XCURSOR_THEME,{cursor_theme}\nenv=XCURSOR_SIZE,{v["cursor_size"]}\n'
+    return body
 
 
 def refresh_bar_config():
     import bar_config
-    runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or os.environ.get('XDG_CACHE_HOME') or HOME / '.cache') / 'victoria-waybar'
+    import victoria_paths
     content = bar_config.current()
-    for p in runtime.glob('config.*.jsonc'):
+    # Running Waybar configs are generated per session (waybar-launch.sh).
+    for p in victoria_paths.runtime_dir().glob('waybar-config.*.jsonc'):
         atomic(p, content)
 
 
@@ -191,41 +246,37 @@ def reload_ui():
 
 
 def save_appearance(values):
+    """Apply Settings without touching tracked files.
+
+    Compositor values, the cursor environment and derived bar/menu styles form
+    one new generation in local/current (validated by Mango before the link
+    swap). local/settings.json and the per-application files outside
+    ~/.config/mango (GTK, SwayNC) are restored if any later step fails, and the
+    generation link is moved back. Returns the managed keys that a manual line
+    in local/custom.conf overrides.
+    """
     values = validate_settings(values)
-    paths = [LOCAL / 'custom.conf', LOCAL / 'settings.json', LOCAL / 'appearance.css', MANGO / 'env.conf', MANGO / 'autostart.sh',
-             MANGO / 'waybar/config.jsonc', MANGO / 'waybar/style.css',
-             HOME / '.config/swaync/style.css', HOME / '.config/swaync/config.json', MANGO / 'config/rofi/theme.rasi']
+    generation.ensure_skeleton(MANGO, home=HOME)
+    paths = [LOCAL / 'custom.conf', LOCAL / 'settings.json',
+             HOME / '.config/swaync/style.css', HOME / '.config/swaync/config.json']
     paths += [HOME/f'.config/gtk-{v}.0/settings.ini' for v in (3,4)]
     before = snapshot(paths)
+    committed = False
     try:
         v = values
         from cursor_theme import prepare
         cursor_theme = prepare(HOME,MANGO,v['cursor_size'])
-        body = '\n'.join(f'{key}={value}' for key, value in {
-            'gap_inner_horizontal': v['gaps'], 'gap_inner_vertical': v['gaps'],
-            'gap_outer_horizontal': v['gaps'], 'gap_outer_vertical': v['gaps'],
-            'border_px': v['border'], 'border_radius': v['radius'], 'unfocused_opacity': v['opacity'],
-            'animations': int(v['animations']), 'layer_animations': int(v['animations']),
-            'blur': int(v['blur']), 'blur_layer': int(v['blur']),
-            'shadows': int(v['shadows']), 'layer_shadows': int(v['shadows']),
-            'cursor_theme': cursor_theme, 'cursor_size': v['cursor_size'], 'sloppy_focus': int(v['focus_follows_mouse']),
-            'trackpad_natural_scrolling': int(v['natural_scroll']), 'tap_to_click': int(v['tap_to_click']),
-            'repeat_rate': v['repeat_rate'], 'repeat_delay': v['repeat_delay']}.items())
-        speed = {'fast': 0.75, 'normal': 1, 'relaxed': 1.4}[v['animation_speed']]
-        body += '\n' + '\n'.join(f'animation_duration_{key}={round(value * speed)}' for key, value in
-                                   {'move':350, 'open':280, 'tag':250, 'close':350, 'focus':100}.items())
+        with transaction() as tx:
+            tx.write('appearance.conf', appearance_conf(v, cursor_theme))
+            tx.commit(reload=False, settings=v)
+            committed = True
+        # The legacy managed block leaves custom.conf; personal lines, comments
+        # and the SceneFX workaround stay exactly where they were.
         p = LOCAL / 'custom.conf'
-        atomic(p, managed(p.read_text() if p.exists() else '', body))
-        p = MANGO / 'env.conf'
         if p.exists():
-            text = re.sub(r'^env=XCURSOR_SIZE,.*$', f'env=XCURSOR_SIZE,{v["cursor_size"]}', p.read_text(), flags=re.M)
-            if 'env=XCURSOR_SIZE,' not in text: text += f'\nenv=XCURSOR_SIZE,{v["cursor_size"]}\n'
-            text = re.sub(r'^env=XCURSOR_THEME,.*$', 'env=XCURSOR_THEME,'+cursor_theme, text, flags=re.M)
-            if 'env=XCURSOR_THEME,' not in text:text+='\nenv=XCURSOR_THEME,'+cursor_theme+'\n'
-            atomic(p, text)
-        p = MANGO / 'autostart.sh'
-        if p.exists():
-            atomic(p, re.sub(r'^export XCURSOR_SIZE=.*$', f'export XCURSOR_SIZE={v["cursor_size"]}', p.read_text(), flags=re.M))
+            remaining, block = generation.split_custom(p.read_text())
+            if block is not None:
+                atomic(p, remaining)
         for version in (3,4):
             p=HOME/f'.config/gtk-{version}.0/settings.ini'
             ini=configparser.ConfigParser(interpolation=None,strict=False);ini.optionxform=str
@@ -234,26 +285,11 @@ def save_appearance(values):
             ini['Settings']['gtk-cursor-theme-name']=cursor_theme
             ini['Settings']['gtk-cursor-theme-size']=str(v['cursor_size'])
             stream=io.StringIO();ini.write(stream,space_around_delimiters=False);atomic(p,stream.getvalue())
-        p=MANGO/'autostart.sh'
-        if p.exists():atomic(p,re.sub(r'^export XCURSOR_THEME=.*$', 'export XCURSOR_THEME='+cursor_theme,p.read_text(),flags=re.M))
-        check_mango()
-        css = f'* {{ font-size: {v["font_size"]}px; }}\n#workspaces button:not(.empty):not(.active) {{ font-size: {v["font_size"] + 2}px; }}\n'
-        atomic(LOCAL / 'appearance.css', css)
-        for p, relative in [(MANGO / 'waybar/style.css', '../local/appearance.css'),
-                            (HOME / '.config/swaync/style.css', '../mango/local/appearance.css')]:
-            if p.exists():
-                text = re.sub(r'/\* VICTORIA APPEARANCE \*/.*?/\* END APPEARANCE \*/', '', p.read_text(), flags=re.S)
-                atomic(p, text.rstrip() + f'\n/* VICTORIA APPEARANCE */\n@import "{relative}";\n/* END APPEARANCE */\n')
-        p = MANGO / 'config/rofi/theme.rasi'
+        # SwayNC (Waybar fallback) lives outside ~/.config/mango.
+        p = HOME / '.config/swaync/style.css'
         if p.exists():
-            text = re.sub(r'/\* VICTORIA FONT \*/.*?/\* END FONT \*/', '', p.read_text(), flags=re.S)
-            atomic(p, text.rstrip() + f'\n/* VICTORIA FONT */\n* {{ font: "JetBrainsMono Nerd Font {v["font_size"]}"; }}\n/* END FONT */\n')
-        p = MANGO / 'waybar/config.jsonc'
-        if p.exists():
-            text, count = re.subn(r'("position"\s*:\s*")[^"]+("\s*[,}])', lambda m: m[1] + v['bar_position'] + m[2], p.read_text())
-            if not count:
-                raise ValueError('Waybar has no position field to change.')
-            atomic(p, text)
+            text = re.sub(r'/\* VICTORIA APPEARANCE \*/.*?/\* END APPEARANCE \*/\n?', '', p.read_text(), flags=re.S)
+            atomic(p, text.rstrip() + '\n/* VICTORIA APPEARANCE */\n@import "../mango/local/current/appearance.css";\n/* END APPEARANCE */\n')
         p = HOME / '.config/swaync/config.json'
         if p.exists():
             notifications = json.loads(p.read_text())
@@ -269,8 +305,10 @@ def save_appearance(values):
             command(['python3', str(MANGO / 'scripts/theme.py'), 'apply', '--install'], timeout=60)
         if any(previous.get(k, DEFAULTS[k]) != values[k] for k in ('idle_enabled','idle_lock_minutes','idle_screen_minutes','idle_suspend_minutes')):
             command(['python3', str(MANGO / 'scripts/session-controls.py'), 'idle-restart'])
+        if not generation.reload_compositor():
+            raise RuntimeError('Mango refused to reload the new settings.')
         if os.environ.get('WAYLAND_DISPLAY'):
-            for args in (['mmsg','dispatch','reload_config'],['gsettings','set','org.gnome.desktop.interface','cursor-size',str(v['cursor_size'])],['gsettings','set','org.gnome.desktop.interface','cursor-theme',cursor_theme],['dbus-update-activation-environment','XCURSOR_SIZE='+str(v['cursor_size']),'XCURSOR_THEME='+cursor_theme]):
+            for args in (['gsettings','set','org.gnome.desktop.interface','cursor-size',str(v['cursor_size'])],['gsettings','set','org.gnome.desktop.interface','cursor-theme',cursor_theme],['dbus-update-activation-environment','XCURSOR_SIZE='+str(v['cursor_size']),'XCURSOR_THEME='+cursor_theme]):
                 if shutil.which(args[0]):command(args,required=False)
         reload_ui()
         if os.environ.get('WAYLAND_DISPLAY') and shutil.which('swaync-client'):
@@ -278,8 +316,14 @@ def save_appearance(values):
                 command(['swaync-client', '-sw', '-R'], timeout=4, required=False)
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        return shadowed_settings()
     except Exception:
         restore(before)
+        if committed:
+            try:
+                generation.rollback(MANGO)
+            except (OSError, RuntimeError):
+                pass
         try:
             reload_ui()
         except Exception:
@@ -315,7 +359,13 @@ def shortcuts():
                 if action in friendly:
                     desc = friendly[action] + (' · ' + args.split(',')[0] if args.strip(',') and action not in ('moveresize',) else '')
                 elif action.startswith('spawn'):
-                    for token, label in [('cliphist', 'Clipboard history'), ('clipboard-picker', 'Clipboard history'),
+                    for token, label in [('victoria-action.sh settings', 'Victoria Settings'), ('victoria-action.sh control', 'Control center'),
+                        ('victoria-action.sh lock', 'Lock screen'), ('victoria-action.sh shortcuts', 'Shortcut guide'),
+                        ('victoria-action.sh focus', 'Toggle focus mode'), ('victoria-action.sh performance', 'Performance mode'),
+                        ('victoria-action.sh logout-confirm', 'Sign out (asks first)'), ('victoria-action.sh terminal', 'Terminal'),
+                        ('victoria-action.sh browser', 'Browser'), ('victoria-action.sh launcher', 'App launcher'),
+                        ('victoria-action.sh clipboard', 'Clipboard history'), ('spotify-launch', 'Spotify'),
+                        ('cliphist', 'Clipboard history'), ('clipboard-picker', 'Clipboard history'),
                         ('rofi', 'App launcher'), ('victoria-open.sh settings', 'Victoria Settings'),
                         ('victoria-open.sh control', 'Control center'), ('victoria-open.sh launcher', 'App launcher'), ('victoria-open.sh clipboard', 'Clipboard history'), ('wallpaper-picker', 'Wallpaper picker'), ('victoria-open.sh shortcuts', 'Shortcut guide'),
                         ('control-center.py', 'Control center'), ('session-controls.py lock', 'Lock screen'),
@@ -390,14 +440,14 @@ def display_rules(scale, outputs=None):
             line += f',width:{mode.width},height:{mode.height},refresh:{mode.refresh:.6f}'
         line += f',x:{x},y:0,scale:{scale}'
         lines.append(line)
-        x += round(mode.width / scale)
+        x += monitors.logical_width(mode.width, scale)
     return '\n'.join(lines) + '\n'
 
 
 def current_keyboard():
     """The effective layout: last xkb_rules_* value across config.conf then local/input.conf."""
     found = {}
-    for p in (MANGO / 'config.conf', LOCAL / 'input.conf'):
+    for p in (MANGO / 'config.conf', LOCAL / 'current/input.conf', LOCAL / 'custom.conf'):
         if p.exists():
             for key, value in re.findall(r'^\s*xkb_rules_(layout|variant|options)\s*=\s*(\S*)', p.read_text(), re.M):
                 found[key] = value
@@ -425,31 +475,34 @@ def keyboard_rules(keyboard, secondary='None', switch='Alt + Shift'):
 
 
 def apply_setup(keyboard, layout, scale, terminal, browser, secondary='None', switch='Alt + Shift'):
+    """Keyboard and preferred apps go to a new generation; monitors to local/monitor.conf.
+
+    Returns the previous local/monitor.conf so an unconfirmed display layout
+    can be reverted (the keyboard choice stays applied)."""
     rules = keyboard_rules(keyboard, secondary, switch)
     if terminal not in ('Keep current', *TERMINALS) or browser not in ('Keep current', *BROWSERS):
         raise ValueError('Unsupported setup selection.')
     for app in (terminal, browser):
         if app != 'Keep current' and not shutil.which(app):
             raise RuntimeError(f'{app} is not installed. Choose an installed app or Keep current.')
-    paths = [LOCAL / 'input.conf', LOCAL / 'monitor.conf', MANGO / 'bind.conf']
-    before = snapshot(paths)
+    if layout not in ('Keep current', 'Automatic side by side'):
+        raise ValueError('Unsupported monitor layout.')
+    monitors_text = display_rules(scale) if layout == 'Automatic side by side' else None
+    generation.ensure_skeleton(MANGO, home=HOME)
+    before = snapshot([LOCAL / 'monitor.conf'])
     try:
-        p = paths[0]
-        # Drop unmanaged keyboard lines so an old variant can't leak into the new layout.
-        text = re.sub(r'^\s*xkb_rules_(layout|variant|options)\s*=.*\n?', '', p.read_text() if p.exists() else '', flags=re.M)
-        atomic(p, managed(text, rules))
-        if layout == 'Automatic side by side':
-            atomic(paths[1], display_rules(scale))
-        elif layout != 'Keep current':
-            raise ValueError('Unsupported monitor layout.')
-        if paths[2].exists():
-            text = paths[2].read_text()
-            for key, app in [('Return', terminal), ('w', browser)]:
+        if monitors_text is not None:
+            atomic(LOCAL / 'monitor.conf', monitors_text)
+        with transaction() as tx:
+            # Drop unmanaged keyboard lines so an old variant can't leak into the new layout.
+            text = re.sub(r'^\s*xkb_rules_(layout|variant|options)\s*=.*\n?', '', tx.read('input.conf'), flags=re.M)
+            tx.write('input.conf', managed(text, rules))
+            apps = dict(re.findall(r'^(TERMINAL|BROWSER)=(\S+)$', tx.read('apps.env'), re.M))
+            for key, app in (('TERMINAL', terminal), ('BROWSER', browser)):
                 if app != 'Keep current':
-                    text = re.sub(r'^bind=SUPER,' + key + r',.*\n?', '', text, flags=re.M)
-                    text += f'\nbind=SUPER,{key},spawn,{app}\n'
-            atomic(paths[2], text)
-        check_mango()
+                    apps[key] = app
+            tx.write('apps.env', ''.join(f'{key}={value}\n' for key, value in sorted(apps.items())))
+            tx.commit()
         return before
     except Exception:
         restore(before)
@@ -462,7 +515,7 @@ def diagnostics():
         found = shutil.which(name) or (name == 'wallust' and any(os.access(p, os.X_OK) for p in (HOME / '.local/bin/wallust', HOME / '.cargo/bin/wallust')))
         rows.append((bool(found), name, f'Install {name} using your distribution package manager.'
                      + (' Fedora has no package: run "cargo install wallust --locked".' if name == 'wallust' else '')))
-    for name in ('config.conf', 'local/custom.conf', 'waybar/config.jsonc'):
+    for name in ('config.conf', 'local/custom.conf', 'local/current/colors.conf', 'waybar/config.jsonc'):
         rows.append(((MANGO / name).is_file(), name, 'Run the dotfiles installer in config-only mode.'))
     if shutil.which('mango'):
         result = command(['mango', '-c', str(MANGO / 'config.conf'), '-p'], required=False)
@@ -584,7 +637,7 @@ def choose_avatar():
 def keyboard_labels():
     """Configured layouts with the description Mango reports (from evdev.lst) and a short code."""
     found = {}
-    for p in (MANGO / 'config.conf', LOCAL / 'input.conf'):
+    for p in (MANGO / 'config.conf', LOCAL / 'current/input.conf', LOCAL / 'custom.conf'):
         if p.exists():
             for key, value in re.findall(r'^\s*xkb_rules_(layout|variant)\s*=\s*(\S*)', p.read_text(), re.M):
                 found[key] = value

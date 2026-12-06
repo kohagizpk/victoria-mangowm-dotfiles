@@ -4,12 +4,15 @@ palette = "kmeans"
 style = "dark"
 check_contrast = true
 
+# scripts/theme.py renders every template into staging and publishes the
+# results inside ~/.config/mango as one generation (local/current); the
+# targets below document where each file ends up.
 [templates]
-waybar = { template = 'waybar-colors.css', target = '~/.config/mango/waybar/colors.css' }
-mango = { template = 'mango-colors.conf', target = '~/.config/mango/colors.conf' }
+waybar = { template = 'waybar-colors.css', target = '~/.config/mango/local/current/waybar-colors.css' }
+mango = { template = 'mango-colors.conf', target = '~/.config/mango/local/current/colors.conf' }
 terminal = { template = 'terminal-colors.json', target = '~/.cache/wallust/victoria-palette.json' }
 # Session refresh and terminal sequences are handled by scripts/theme.py.
-rofi = { template = 'rofi-colors.rasi', target = '~/.config/mango/config/rofi/colors.rasi' }
-fuzzel = { template = 'fuzzel.ini', target = '~/.config/mango/config/fuzzel.ini' }
-wlogout = { template = 'waybar-colors.css', target = '~/.config/wlogout/colors.css' }
+rofi = { template = 'rofi-colors.rasi', target = '~/.config/mango/local/current/rofi-colors.rasi' }
+fuzzel = { template = 'fuzzel.ini', target = '~/.config/mango/local/current/fuzzel.ini' }
+wlogout = { template = 'waybar-colors.css', target = '~/.config/mango/local/current/wlogout/colors.css' }
 spotifast = { template = 'spotifast.json', target = '~/.config/spotifast/themes/Victoria Wallust.json' }

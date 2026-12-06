@@ -1,10 +1,18 @@
 #!/usr/bin/env python3
-"""Explicit source-to-runtime mapping, with backups and preserved user overrides."""
+"""Explicit source-to-runtime mapping, with backups and preserved user overrides.
+
+~/.config/mango may be a symlink (GNU Stow): every write into the live tree
+goes through victoria_paths.Beneath, which resolves the root once, requires it
+inside HOME and refuses any other symlink below it. local/ is never copied
+back wholesale: only the files the installer owns there are created, and only
+when missing (or, for monitor.conf, while it is still generated).
+"""
 import argparse
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,6 +20,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import monitors
+import victoria_paths
 
 HOME = Path.home()
 CONFIG = HOME / '.config'
@@ -48,53 +57,106 @@ def copy(source, target):
             Path(temporary).unlink(missing_ok=True)
 
 
-def stage(target, config_only=False):
+def copy_into(source, writer, relative=''):
+    """Copy a file or tree into a Beneath root, keeping permission bits."""
+    if source.is_dir():
+        for item in sorted(source.iterdir()):
+            if item.name == '__pycache__':
+                continue
+            copy_into(item, writer, f'{relative}/{item.name}' if relative else item.name)
+    else:
+        writer.write_bytes(relative, source.read_bytes(), stat.S_IMODE(source.stat().st_mode))
+
+
+def previous_files():
+    """Texts of the old tree the local/ migration needs, read before deploying over it."""
+    found = {}
+    for name in ('monitor.conf', 'config.conf', 'autostart.sh'):
+        path = MANGO / name
+        try:
+            found[name] = path.read_text() if path.is_file() else None
+        except (OSError, UnicodeDecodeError):
+            found[name] = None
+    return found
+
+
+def has_rules(text):
+    return bool(text) and any(line.strip() and not line.lstrip().startswith('#') for line in text.splitlines())
+
+
+def prepare_local(writer, old, config_only=False):
+    """Create the installer-owned files of local/ without touching the rest."""
+    def read(relative):
+        try:
+            return writer.read_text(relative)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+    writer.makedirs('local')
+    # local/monitor.conf is the only monitor source (BUG-15). Regenerate it while
+    # it is missing, empty or still generated; never rewrite personal rules
+    # beyond closing the 1-2 px gap after a fractionally scaled output.
+    personal = read('local/monitor.conf')
+    if not has_rules(personal) or monitors.generated(personal):
+        previous = old.get('monitor.conf')
+        if has_rules(previous) and not monitors.generated(previous):
+            content = monitors.migrate_adjacency(previous)[0]
+        else:
+            content = monitors.render(monitors.detect())
+        if content != personal:
+            writer.write_text('local/monitor.conf', content, 0o644)
+    else:
+        fixed, changes = monitors.migrate_adjacency(personal)
+        if changes:
+            writer.write_text('local/monitor.conf', fixed)
+            print('local/monitor.conf: ' + '; '.join(changes), flush=True)
+    # Keyboard of an older config.conf, adopted by the first generation only.
+    if config_only and read('local/input.conf') is None and not writer.exists('local/current') and old.get('config.conf'):
+        # Mango rejects empty values such as "xkb_rules_variant=".
+        lines = [line for line in old['config.conf'].splitlines()
+                 if re.match(r'^\s*(xkb_rules_\w+|repeat_rate|repeat_delay|numlock_on)\s*=\s*\S', line)]
+        if lines:
+            writer.write_text('local/input.conf', '\n'.join(lines) + '\n', 0o644)
+    # Migrate the known legacy personal-startup block into local/autostart.sh.
+    text = old.get('autostart.sh') or ''
+    marker = '# Preferências pessoais preservadas na atualização.'
+    if marker in text and read('local/autostart.sh') is None:
+        tail = text.split(marker, 1)[1].split('# Show guided setup', 1)[0]
+        lines = [line for line in tail.splitlines() if 'session-controls.py' not in line and 'victoria-controls.py' not in line]
+        writer.write_text('local/autostart.sh', '#!/bin/sh\n# Personal startup commands, preserved on reinstall.\n'
+                          + '\n'.join(lines).strip() + '\n', 0o755)
+
+
+def stage(target, config_only=False, include_local=True):
+    """Build the runtime tree in `target`.
+
+    include_local copies the current local/ (generation links kept as links)
+    for the full installer, which replaces the whole directory; the
+    config-only install keeps local/ in place instead.
+    """
     if ROOT == MANGO or MANGO in ROOT.parents:
         raise RuntimeError('Move the checkout outside ~/.config/mango before installing (for example ~/src/victoria-mangowm-dotfiles).')
+    target = Path(target)
     for source, destination in MAPPING.items():
         copy(ROOT / source, target / destination)
     for script in target.rglob('*.sh'):
         script.chmod(script.stat().st_mode | 0o111)
-    local = target / 'local'
-    if (MANGO / 'local').is_dir():
-        copy(MANGO / 'local', local)
-    local.mkdir(exist_ok=True)
-    for name in ('input.conf', 'monitor.conf', 'custom.conf'):
-        path = local / name
-        if not path.exists():
-            path.write_text('# Personal overrides; preserved by the installer.\n')
-            if name == 'monitor.conf' and (MANGO / 'monitor.conf').is_file():
-                previous = (MANGO / 'monitor.conf').read_text()
-                if not previous.startswith(monitors.MARKER) and not monitors.legacy_defaults(previous):
-                    copy(MANGO / 'monitor.conf', path)
-            if name == 'input.conf' and config_only and (MANGO / 'config.conf').is_file():
-                lines = (MANGO / 'config.conf').read_text().splitlines()
-                # Mango rejects empty values such as "xkb_rules_variant=".
-                path.write_text('\n'.join(line for line in lines if re.match(r'^\s*(xkb_rules_\w+|repeat_rate|repeat_delay|numlock_on)\s*=\s*\S', line)) + '\n')
-    # Older deployments migrated the author's hardcoded pair into local overrides.
-    # Remove only that exact untouched pair, never an edited personal layout.
-    if monitors.legacy_defaults((local / 'monitor.conf').read_text()):
-        (local / 'monitor.conf').write_text('# Personal monitor rules; preserved by the installer.\n')
-    monitors.configure(target / 'monitor.conf')
     if config_only:
         for name in ('apps.conf', 'bind.conf', 'env.conf', 'rule.conf', 'waybar/config.jsonc'):
             if (MANGO / name).is_file():
                 copy(MANGO / name, target / name)
-
         bar = target / 'waybar/config.jsonc'
         bar.write_text(bar.read_text().replace('WaybarCava.sh', 'waybar-cava.sh'))
-    # Migrate the known legacy personal-startup block into the preserved local directory.
-    old_autostart = MANGO / 'autostart.sh'
-    personal = local / 'autostart.sh'
-    if old_autostart.exists() and not personal.exists():
-        marker = '# Preferências pessoais preservadas na atualização.'
-        text = old_autostart.read_text()
-        if marker in text:
-            tail = text.split(marker, 1)[1].split('# Show guided setup', 1)[0]
-            lines = [line for line in tail.splitlines() if 'session-controls.py' not in line and 'victoria-controls.py' not in line]
-            personal.write_text('#!/bin/sh\n# Personal startup commands, preserved on reinstall.\n'+'\n'.join(lines).strip()+'\n')
     configure_cursor(target)
     configure_language(target)
+    if include_local:
+        if (MANGO / 'local').is_dir():
+            shutil.copytree(MANGO / 'local', target / 'local', symlinks=True, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns('__pycache__', '*.lock'))
+        writer = victoria_paths.Beneath(target, require_home=False)
+        prepare_local(writer, previous_files(), config_only)
+        for name in ('custom.conf', 'env.conf', 'performance.conf'):
+            if not writer.exists('local/' + name):
+                writer.write_text('local/' + name, '# Personal overrides; preserved by the installer.\n', 0o644)
 
 
 def configure_language(target):
@@ -111,7 +173,9 @@ def configure_language(target):
 
 
 def configure_cursor(target):
-    """Preserve an available selected cursor; use the bundled theme otherwise."""
+    """Preserve an available selected cursor; use the bundled theme otherwise.
+
+    Mango exports env= lines to every client, so autostart.sh needs no copy."""
     selected = 'Animated-Mew-Cursor'
     previous = MANGO / 'config.conf'
     if previous.is_file():
@@ -124,7 +188,6 @@ def configure_cursor(target):
     for name, pattern, value in (
         ('config.conf', r'^cursor_theme=.*$', f'cursor_theme={selected}'),
         ('env.conf', r'^env=XCURSOR_THEME,.*$', f'env=XCURSOR_THEME,{selected}'),
-        ('autostart.sh', r'^export XCURSOR_THEME=.*$', f'export XCURSOR_THEME="{selected}"'),
     ):
         path = target / name
         text, count = re.subn(pattern, lambda _: value, path.read_text(), flags=re.M)
@@ -133,10 +196,30 @@ def configure_cursor(target):
         path.write_text(text)
 
 
+def snapshot():
+    """Section 5 snapshot before anything in HOME changes; abort without it."""
+    result = subprocess.run(['bash', str(ROOT / 'scripts/backup-victoria.sh'), '--quiet'],
+                            capture_output=True, text=True, timeout=600)
+    if result.returncode:
+        raise RuntimeError('Snapshot failed, nothing was changed: ' + (result.stderr.strip() or f'exit {result.returncode}'))
+    print(f'Snapshot: {result.stdout.strip()}', flush=True)
+
+
+def install_recovery():
+    """Recovery tools outside the configuration tree, usable from a plain TTY."""
+    target = HOME / '.local/lib/victoria-recovery'
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ('rollback-victoria.sh', 'backup-victoria.sh'):
+        copy(ROOT / 'scripts' / name, target / name)
+        (target / name).chmod(0o755)
+
+
 def install():
+    snapshot()
     with tempfile.TemporaryDirectory(prefix='victoria-deploy-') as temporary:
         staged = Path(temporary)
-        stage(staged, config_only=True)
+        stage(staged, config_only=True, include_local=False)
+        old = previous_files()
         backup_root = Path(os.environ.get('XDG_STATE_HOME') or HOME / '.local/state') / 'victoria/backups'
         backup_root.mkdir(parents=True, exist_ok=True)
         backup = Path(tempfile.mkdtemp(prefix='install-', dir=backup_root))
@@ -155,7 +238,15 @@ def install():
             if source.exists():
                 copy(source, backup / '.local/share/applications' / name)
         print(f'Backup: {backup}', flush=True)
-        copy(staged, MANGO)
+        if not MANGO.exists() and not MANGO.is_symlink():
+            MANGO.mkdir(parents=True)
+        root = victoria_paths.Beneath(MANGO)
+        copy_into(staged, root)
+        prepare_local(root, old, config_only=True)
+        sys.path.insert(0, str(MANGO / 'scripts'))
+        import victoria_generation
+        victoria_generation.ensure_skeleton(MANGO)
+        install_recovery()
         copy(ROOT / 'themes/Animated-Mew-Cursor', icons)
         # Existing app preferences stay untouched; only new installations get defaults.
         for source, destination in (

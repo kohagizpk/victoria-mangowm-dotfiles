@@ -192,7 +192,8 @@ class MediaPlayer(Gtk.Application):
 
     def theme(self):
         try:
-            text = (Path.home() / '.config/mango/waybar/colors.css').read_text()
+            generated = Path.home() / '.config/mango/local/current/waybar-colors.css'
+            text = (generated if generated.exists() else Path.home() / '.config/mango/waybar/colors.css').read_text()
         except OSError:
             text = ''
         if text == self.palette_text:

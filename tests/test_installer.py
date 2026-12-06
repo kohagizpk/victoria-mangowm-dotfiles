@@ -20,7 +20,10 @@ class InstallerTests(unittest.TestCase):
         self.home = Path(self.tmp.name)
         self.bin = self.home / 'bin'
         self.bin.mkdir()
-        self.env = dict(os.environ, HOME=str(self.home), PATH=f'{self.bin}:/usr/bin:/bin',
+        # A display name of its own: session-scoped process matching can never
+        # reach the real desktop's bar.
+        self.display = f'victoria-test-{os.getpid()}-{id(self)}'
+        self.env = dict(os.environ, HOME=str(self.home), PATH=f'{self.bin}:/usr/bin:/bin', WAYLAND_DISPLAY=self.display,
                         XDG_CACHE_HOME=str(self.home / 'cache'), XDG_RUNTIME_DIR=str(self.home / 'runtime'))
         (self.home / 'runtime').mkdir()
 
@@ -103,7 +106,7 @@ class InstallerTests(unittest.TestCase):
         r = subprocess.run(['bash', str(ROOT / 'scripts/waybar-launch.sh')], env=self.env, capture_output=True, timeout=5)
         self.assertEqual(r.returncode, 1)
         self.assertEqual(len((self.home / 'calls').read_text().splitlines()), 5)
-        self.assertEqual(list((self.home / 'runtime/victoria-waybar').glob('config.*')), [])
+        self.assertEqual(list((self.home / 'runtime/victoria' / self.display).glob('waybar-config.*')), [])
 
     def test_waybar_does_not_retry_clean_exit(self):
         config = self.home / '.config/mango/waybar'; config.mkdir(parents=True)
@@ -120,11 +123,11 @@ class InstallerTests(unittest.TestCase):
 
     def test_existing_waybar_lock_does_not_reload_or_start_new_process(self):
         import fcntl
-        state = self.home / 'runtime/victoria-waybar'
-        state.mkdir()
+        state = self.home / 'runtime/victoria' / self.display
+        state.mkdir(parents=True)
         self.mock('waybar', 'echo unexpected > "$HOME/new-waybar"')
         self.mock('pkill', 'printf "%s " "$@" > "$HOME/reload"')
-        with (state / 'launcher.lock').open('w') as lock:
+        with (state / 'waybar-launcher.lock').open('w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.run_bash(f'bash "{ROOT}/scripts/waybar-launch.sh"')
         self.assertFalse((self.home / 'new-waybar').exists())

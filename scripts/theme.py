@@ -256,6 +256,9 @@ def picker_accent(colors):
     """Tint hyprquickpaper's selection border with the same accent the bar uses."""
     if not PICKER_CONFIG.is_file():
         return
+    import victoria_paths
+    if victoria_paths.under_vcs(PICKER_CONFIG):
+        return  # tracked file (Stow checkout): leave the vendored picker's default border
     import colorsys
     r, g, b = (int(colors['color5'][i:i + 2], 16) / 255 for i in (1, 3, 5))
     h, s, v = colorsys.rgb_to_hsv(r, g, b)
@@ -289,13 +292,13 @@ def apply(image=None, install=False):
             raise RuntimeError('wallust is missing; install it and run scripts/wallust-reload.sh again.')
         # Skip Wallust's global PTY writes: Fish applies cached OSC sequences itself.
         # Explicit paths avoid an unrelated XDG_CONFIG_HOME selecting another config.
+        # Files inside ~/.config/mango go to one new generation (local/current),
+        # never to the tracked templates; the others live outside the tree.
+        in_generation = {'waybar': 'waybar-colors.css', 'mango': 'colors.conf', 'rofi': 'rofi-colors.rasi',
+                         'fuzzel': 'fuzzel.ini', 'wlogout': 'wlogout/colors.css'}
         destinations = {
-            'waybar': MANGO / 'waybar/colors.css',
-            'mango': MANGO / 'colors.conf',
+            **{name: None for name in in_generation},
             'terminal': CACHE / 'victoria-palette.json',
-            'rofi': MANGO / 'config/rofi/colors.rasi',
-            'fuzzel': MANGO / 'config/fuzzel.ini',
-            'wlogout': CONFIG / 'wlogout/colors.css',
             'spotifast': CONFIG / 'spotifast/themes/Victoria Wallust.json',
         }
         # Render into staging: an invalid/missing template must not replace the
@@ -340,15 +343,30 @@ def apply(image=None, install=False):
             for name in ['background', 'foreground', *[f'color{i}' for i in range(16)]]:
                 if not re.fullmatch(r'#[0-9A-Fa-f]{6}', colors.get(name, '')):
                     raise RuntimeError(f'Invalid rendered color: {name}')
+            import victoria_generation as generation
+            from theme_extras import power_icons
+            generation.ensure_skeleton(MANGO)
+            with generation.Transaction(MANGO) as tx:
+                for name, member in in_generation.items():
+                    tx.write(member, (staging / name).read_text())
+                # wlogout icons follow the palette inside the same generation.
+                power_icons(colors, tx.path('wlogout/icons'))
+                tx.commit(reload=False)
             for name, destination in destinations.items():
-                atomic_write(destination, (staging / name).read_text())
+                if destination is not None:
+                    atomic_write(destination, (staging / name).read_text())
         terminal_colors()
         from theme_extras import apply as apply_extras
         apply_extras(colors)
         atomic_write(LAST_WALLPAPER, str(selected.resolve()) + '\n')
         picker_accent(colors)
         if not install and os.environ.get('WAYLAND_DISPLAY'):
-            # Mango watches colors.conf; only refresh an already-running Waybar.
+            # The generation link changed: reload Mango explicitly (inotify may
+            # still watch the previous generation), then refresh Waybar.
+            import victoria_generation as generation
+            if not generation.reload_compositor():
+                generation.rollback(MANGO)
+                raise RuntimeError('Mango refused the new palette; the previous colors were restored.')
             if shutil.which('pkill'):
                 subprocess.run(['pkill', '-USR2', '-u', str(os.getuid()), '-x', 'waybar'], check=False)
         # The Quickshell bar may miss the atomic file replacement; tell it directly.

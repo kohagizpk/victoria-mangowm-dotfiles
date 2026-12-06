@@ -26,23 +26,43 @@ Rectangle {
         hoverEnabled: true
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         cursorShape: Qt.PointingHandCursor
+        onContainsMouseChanged: containsMouse ? card.pauseTimeout() : card.resumeTimeout()
         onClicked: mouse => mouse.button === Qt.LeftButton ? card.center.invokeDefault(card.notification)
                             : card.popup && mouse.button === Qt.RightButton ? card.center.dismissPopup(card.notification)
                             : card.notification.dismiss()
     }
-    // Timeout bar; hovering pauses it.
+    // BUG-03: hovering pauses the countdown and leaving resumes it with the time
+    // that was really left, instead of restarting the full timeout. The wall
+    // clock is the source of truth; the bar only mirrors it.
+    property real remainingMs: timeout
+    property real resumedAt: 0
+    property real fraction: 1
+    function pauseTimeout() {
+        if (!dismissTimer.running) return
+        remainingMs = Math.max(0, remainingMs - (Date.now() - resumedAt))
+        dismissTimer.stop()
+        shrink.stop()
+        fraction = timeout > 0 ? remainingMs / timeout : 0
+    }
+    function resumeTimeout() {
+        if (!popup || timeout <= 0 || dismissTimer.running || hover.containsMouse) return
+        if (remainingMs <= 0) { card.center.dismissPopup(card.notification); return }
+        resumedAt = Date.now()
+        dismissTimer.interval = Math.max(1, Math.round(remainingMs))
+        dismissTimer.start()
+        shrink.from = fraction
+        shrink.duration = dismissTimer.interval
+        shrink.restart()
+    }
+    onPopupChanged: popup ? resumeTimeout() : pauseTimeout()
+    Component.onCompleted: resumeTimeout()
+    NumberAnimation { id: shrink; target: card; property: "fraction"; to: 0 }
     Rectangle {
         visible: card.popup && card.timeout > 0
         anchors.bottom: parent.bottom
         height: 2
         color: card.center.app.accent
-        width: parent.width
-        NumberAnimation on width {
-            running: card.popup && card.timeout > 0
-            paused: hover.containsMouse
-            from: card.width; to: 0
-            duration: card.timeout
-        }
+        width: parent.width * card.fraction
     }
     RowLayout {
         id: body
@@ -128,11 +148,11 @@ Rectangle {
             }
         }
     }
-    // Dismissal is timer-driven (the bar above is only the visual); hovering holds it.
+    // Dismissal is timer-driven (the bar above is only the visual).
     Timer {
-        interval: card.timeout
-        running: card.popup && card.timeout > 0 && !hover.containsMouse
-        onTriggered: card.center.dismissPopup(card.notification)
+        id: dismissTimer
+        repeat: false
+        onTriggered: { card.remainingMs = 0; card.fraction = 0; card.center.dismissPopup(card.notification) }
     }
     // A notification closed elsewhere (app, history, timeout) leaves the popup stack.
     Connections { target: card.notification; function onClosed() { card.center.dismissPopup(card.notification) } }

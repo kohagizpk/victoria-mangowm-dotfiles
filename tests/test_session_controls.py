@@ -51,7 +51,14 @@ class SessionTests(unittest.TestCase):
             self.assertFalse(self.session.performance())
             self.assertNotIn('blur=0',(local/'performance.conf').read_text())
         self.assertEqual((local/'custom.conf').read_text(),original)
-        self.assertEqual((mango/'config.conf').read_text().count('source=./local/performance.conf'),1)
+        # config.conf is versioned: the overlay never edits it (BUG-07/14).
+        self.assertEqual((mango/'config.conf').read_text(),'source=./local/custom.conf\n')
+
+    def test_lock_uses_hyprlock_only(self):
+        # BUG-05: the Quickshell lock screen is gone; one locker for every bar.
+        self.assertFalse(hasattr(self.session,'quickshell_lock'))
+        self.assertFalse((ROOT/'config/quickshell/Lock.qml').exists())
+        self.assertNotIn('lockStatus',(ROOT/'config/quickshell/shell.qml').read_text())
 
     def test_screen_power_is_not_changed_when_lock_fails(self):
         with patch.object(self.session,'lock_screen',side_effect=RuntimeError('Lock failed')),patch.object(self.session,'command') as command:

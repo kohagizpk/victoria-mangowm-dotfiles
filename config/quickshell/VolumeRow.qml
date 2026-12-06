@@ -20,10 +20,12 @@ RowLayout {
     spacing: 12
     Layout.fillWidth: true
 
+    // BUG-02: the slider, scroll and keys all land here; never outside 0..100%.
     function setVolume(v) {
-        if (!ready) return
-        node.audio.volume = Math.max(0, v)
-        if (node.audio.muted && v > 0) node.audio.muted = false
+        if (!ready || isNaN(v)) return
+        const clamped = Math.max(0, Math.min(1, v))
+        node.audio.volume = clamped
+        if (node.audio.muted && clamped > 0) node.audio.muted = false
     }
 
     Rectangle {

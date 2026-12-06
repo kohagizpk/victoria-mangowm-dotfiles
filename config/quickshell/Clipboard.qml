@@ -26,14 +26,16 @@ PanelWindow {
     readonly property var shown: rows.filter(r => !query || r.text.toLowerCase().indexOf(query.toLowerCase()) >= 0)
 
     function close() { app.clipboardOpen = false }
+    // Every action goes through scripts/clipboard-picker.py by entry ID: the
+    // original cliphist line stays opaque bytes there (no shell, no UTF-8 round trip).
+    readonly property string picker: app.home + "/.config/mango/scripts/clipboard-picker.py"
     function pick(row) {
         if (!row) return
-        // cliphist decode reads the original "ID<TAB>preview" line.
-        app.command(["sh", "-c", 'printf "%s\\n" "$1" | cliphist decode | wl-copy', "sh", row.line])
+        app.command(["python3", picker, "--restore", row.id])
         close()
     }
     function remove(row) {
-        app.command(["sh", "-c", 'printf "%s\\n" "$1" | cliphist delete', "sh", row.line])
+        app.command(["python3", picker, "--delete", row.id])
         rows = rows.filter(r => r.id !== row.id)
     }
     function clearAll() { app.command(["cliphist", "wipe"]); rows = []; confirmClear = false }
@@ -41,26 +43,24 @@ PanelWindow {
 
     Process {
         running: true
-        command: ["cliphist", "list"]
+        command: ["python3", win.picker, "--list-json"]
         stdout: StdioCollector {
             onStreamFinished: {
                 const out = []
-                for (const line of text.split("\n").slice(0, 300)) {
-                    const tab = line.indexOf("\t")
-                    if (tab < 0) continue
-                    const body = line.slice(tab + 1)
-                    out.push({ id: line.slice(0, tab), line: line, text: body, image: /^\[\[ binary data .*(png|jpe?g|webp|bmp)/.test(body) })
+                for (const line of text.split("\n")) {
+                    if (!line) continue
+                    try { const r = JSON.parse(line); out.push({ id: r.id, text: r.text, image: r.image }) } catch (e) {}
                 }
                 win.rows = out
-                thumbProc.input = out.filter(r => r.image).slice(0, 40).map(r => r.line).join("\n") + "\n"
-                thumbProc.running = true
+                const ids = out.filter(r => r.image).slice(0, 40).map(r => r.id)
+                if (ids.length) { thumbProc.input = ids.join("\n") + "\n"; thumbProc.running = true }
             }
         }
     }
     Process {
         id: thumbProc
         property string input: ""
-        command: ["bash", win.app.home + "/.config/mango/scripts/clipboard-thumbs.sh"]
+        command: ["python3", win.picker, "--thumbs"]
         stdinEnabled: true
         onRunningChanged: if (running) { write(input); stdinEnabled = false }
         stdout: SplitParser {

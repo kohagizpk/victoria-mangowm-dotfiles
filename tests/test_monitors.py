@@ -122,14 +122,59 @@ class MonitorTests(unittest.TestCase):
             (mango / 'local/monitor.conf').write_text('\n'.join(m.LEGACY_RULES))
             target = self.root / ('stage-' + str(config_only))
             self.stage(home, target, config_only)
-            self.assertNotIn('DP-1', (target / 'local/monitor.conf').read_text())
-            self.assertIn('name:^eDP-1$', (target / 'monitor.conf').read_text())
+            generated = (target / 'local/monitor.conf').read_text()
+            self.assertNotIn('name:^DP-1$', generated)
+            self.assertIn('name:^eDP-1$', generated)
+            self.assertTrue(generated.startswith(m.MARKER))
             custom = 'monitor_rule=name:^DP-9$,width:2560,height:1440,x:0,y:0\n'
             (mango / 'local/monitor.conf').write_text(custom)
             self.stage(home, target, config_only)
             self.assertEqual((target / 'local/monitor.conf').read_text(), custom)
             conf = (target / 'config.conf').read_text()
-            self.assertLess(conf.index('source=./local/monitor.conf'), conf.index('source=./monitor.conf'))
+            # local/monitor.conf is the only monitor source (BUG-15).
+            self.assertIn('source=./local/monitor.conf', conf)
+            self.assertNotRegex(conf, r'(?m)^source=\./monitor\.conf$')
+
+    def test_logical_width_is_rational(self):
+        self.assertEqual(m.logical_width(2560, 1.333333), 1920)
+        self.assertEqual(m.logical_width(2560, '4/3'), 1920)
+        self.assertEqual(m.logical_width(1920, 1.25), 1536)
+        self.assertEqual(m.logical_width(3840, 1.5), 2560)
+        self.assertEqual(m.logical_width(1920, 1), 1920)
+        with self.assertRaises(ValueError):
+            m.logical_width(1920, 0)
+
+    def test_adjacency_migration_only_closes_small_gaps(self):
+        profile = ('# personal\n'
+                   'monitor_rule=name:^DP-1$,width:2560,height:1440,refresh:179.999,x:0,y:0,scale:1.333333\n'
+                   'monitor_rule=name:^DP-3$,width:1920,height:1080,refresh:165.002,x:1922,y:0,scale:1\n')
+        fixed, changes = m.migrate_adjacency(profile)
+        self.assertEqual(changes, ['^DP-3$: x 1922 -> 1920'])
+        self.assertIn('refresh:165.002,x:1920,y:0,scale:1\n', fixed)
+        self.assertTrue(fixed.startswith('# personal\n'))
+        self.assertEqual(m.migrate_adjacency(fixed), (fixed, []))
+        # Deliberate offsets, integer scales and other rows stay as written.
+        for text in (profile.replace('x:1922', 'x:2000'), profile.replace('x:1922', 'x:1910'),
+                     profile.replace('scale:1.333333', 'scale:1').replace('width:2560', 'width:1920'),
+                     profile.replace('x:1922,y:0', 'x:1922,y:1440'),
+                     profile.replace(',scale:1.333333', ',scale:1.333333,transform:1')):
+            self.assertEqual(m.migrate_adjacency(text)[1], [], text)
+
+    def test_setup_places_outputs_at_logical_width(self):
+        import victoria_settings
+        outputs = [('DP-1', m.Mode(2560, 1440, 180)), ('DP-3', m.Mode(1920, 1080, 165))]
+        rules = victoria_settings.display_rules(1.25, outputs)
+        self.assertIn('name:^DP-3$,width:1920,height:1080,refresh:165.000000,x:2048,y:0', rules)
+
+    def test_deploy_migrates_personal_adjacency(self):
+        home = self.root / 'adj'; home.mkdir()
+        mango = home / '.config/mango'; (mango / 'local').mkdir(parents=True)
+        (mango / 'local/monitor.conf').write_text(
+            'monitor_rule=name:^DP-1$,width:2560,height:1440,x:0,y:0,scale:1.333333\n'
+            'monitor_rule=name:^DP-3$,width:1920,height:1080,x:1922,y:0,scale:1\n')
+        target = self.root / 'stage-adj'
+        self.stage(home, target)
+        self.assertIn('x:1920,y:0', (target / 'local/monitor.conf').read_text())
 
     def test_cursor_fallback_and_preserve_installed_cursor(self):
         home = self.root / 'home'; home.mkdir()
@@ -143,7 +188,8 @@ class MonitorTests(unittest.TestCase):
         (home / '.local/share/icons/My Cursor/cursors').mkdir(parents=True)
         self.stage(home, target)
         self.assertIn('cursor_theme=My Cursor', (target / 'config.conf').read_text())
-        self.assertIn('export XCURSOR_THEME="My Cursor"', (target / 'autostart.sh').read_text())
+        self.assertIn('env=XCURSOR_THEME,My Cursor', (target / 'env.conf').read_text())
+        self.assertNotIn('XCURSOR_THEME', (target / 'autostart.sh').read_text().split('dbus-update-activation-environment')[0])
 
     def test_cursor_metadata_is_valid_ini(self):
         import configparser

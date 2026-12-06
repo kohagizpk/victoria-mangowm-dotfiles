@@ -211,7 +211,7 @@ bash ~/.config/mango/scripts/bar-switch.sh waybar
 bash ~/.config/mango/scripts/bar-switch.sh quickshell
 ```
 
-Keybindings keep working on both: `scripts/victoria-open.sh` opens the Quickshell panel, or the GTK/Rofi tool when the bar is Waybar.
+Keybindings keep working on both: `scripts/victoria-action.sh` opens the Quickshell panel, or the GTK/Rofi tool when the bar is Waybar.
 
 ## Keyboard shortcuts
 
@@ -241,7 +241,7 @@ These are the defaults. Existing custom bindings are preserved during configurat
 | Alt + Tab | Window overview |
 | Super + left/right mouse drag | Move / resize a window |
 | Alt + R | Reload Mango configuration |
-| Alt + M | Leave the Mango session |
+| Super + Shift + M | Leave the session (asks for confirmation) |
 
 With two keyboard layouts, the switch shortcut chosen in Setup (Alt + Shift by default) changes layout; the bar shows the active one.
 
@@ -375,7 +375,31 @@ User configuration backups are stored under:
 
 If `XDG_STATE_HOME` is set, the location is `$XDG_STATE_HOME/victoria/backups`. The installer prints the exact path. Relevant system changes have separate backup locations reported during installation.
 
-To recover a configuration, close the affected application, inspect the backup and restore the specific files you need. Backups do not undo package upgrades, service changes, group membership or a changed login shell. There is no automatic update-and-rollback feature.
+Before every `--config-only` deployment the installer also takes a checksummed snapshot of everything the session writes (`~/.config/mango` and, for a GNU Stow setup, its real directory, plus wallust, wlogout, waybar, rofi, fish, hypr and swaync settings and Victoria's state):
+
+```text
+~/.local/state/victoria-backups/<UTC time>-<id>/
+```
+
+Take one by hand with `bash ~/.config/mango/scripts/backup-victoria.sh`. The recovery tool is installed outside the configuration, so it still works from a text console (Ctrl+Alt+F3) when the desktop does not start. It needs only bash, coreutils, tar and sha256sum:
+
+```bash
+~/.local/lib/victoria-recovery/rollback-victoria.sh --list
+```
+
+```bash
+~/.local/lib/victoria-recovery/rollback-victoria.sh --check <id>
+```
+
+```bash
+~/.local/lib/victoria-recovery/rollback-victoria.sh --restore <id>
+```
+
+`--restore` validates the snapshot and takes a rescue snapshot of the current state first, so a restore can itself be undone. Symlinks come back as symlinks. Paths that did not exist when the snapshot was taken are removed.
+
+Settings and palette changes also keep the last five generations in `~/.config/mango/local/generations`. To return to the previous one, run `python3 ~/.config/mango/scripts/victoria_generation.py rollback`.
+
+Neither kind of backup undoes package upgrades, service changes, group membership or a changed login shell.
 
 ## Project structure and development
 

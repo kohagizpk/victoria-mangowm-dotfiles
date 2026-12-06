@@ -12,7 +12,7 @@ O modo copia apenas arquivos necessários à sessão, prepara o hook do Waypaper
 
 | Arquivo instalado | Uso |
 | --- | --- |
-| `~/.config/mango/local/input.conf` | Teclado e repetição de teclas |
+| `~/.config/mango/local/current/input.conf` | Teclado e repetição de teclas (geração atual, gerada pelo Setup) |
 | `~/.config/mango/local/monitor.conf` | Regras dos seus monitores |
 | `~/.config/mango/local/custom.conf` | Gaps, aparência e outras opções pessoais |
 

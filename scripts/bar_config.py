@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -60,11 +61,11 @@ def build(source, focus=False, battery=False, preferences=None):
         right.insert(right.index('custom/power') if 'custom/power' in right else len(right),'custom/control-center')
         config['custom/victoria-settings'] = {
             'format': '', 'tooltip-format': 'Settings',
-            'on-click': 'python3 "$HOME/.config/mango/scripts/victoria-controls.py"',
+            'on-click': '"$HOME/.config/mango/scripts/victoria-action.sh" settings',
         }
         config['custom/control-center'] = {
             'format': '', 'tooltip-format': 'Control center',
-            'on-click': 'python3 "$HOME/.config/mango/scripts/control-center.py"',
+            'on-click': '"$HOME/.config/mango/scripts/victoria-action.sh" control',
         }
         for name, mode in [('pulseaudio#audio','output'), ('pulseaudio#mic','mic')]:
             if name in config:
@@ -89,6 +90,8 @@ def build(source, focus=False, battery=False, preferences=None):
             fmt = hour + ':%M' + (':%S' if preferences.get('clock_seconds', True) else '')
             if not preferences.get('clock_24h', True): fmt += ' %p'
             config.setdefault('clock', {})['format'] = '󰥔 {:' + fmt + '}'
+        if preferences.get('bar_position') in ('top', 'bottom'):
+            config['position'] = preferences['bar_position']
         if 'bar_margin' in preferences:
             for side in ('top','bottom','left','right'): config['margin-' + side] = preferences['bar_margin']
         if focus:
@@ -128,12 +131,34 @@ def current():
                                for name in config.get(key, [])]
             config['custom/temperature-unavailable'] = {
                 'format': ' —', 'tooltip-format': 'CPU sensor unavailable. Reload Waybar after checking sensors.'}
+    ready_module(data)
     return json.dumps(data, indent=2) + '\n'
+
+
+def ready_module(data, environ=None):
+    """One-shot module: Waybar runs it after creating its modules (readiness).
+
+    It writes this launch's token to the ready file and prints nothing, so the
+    module never takes space in the bar. Only waybar-launch.sh sets the token."""
+    environ = os.environ if environ is None else environ
+    token, target = environ.get('VICTORIA_READY_TOKEN', ''), environ.get('VICTORIA_READY_FILE', '')
+    if not re.fullmatch(r'[0-9a-f]{8,64}', token) or not target:
+        return
+    command = 'printf %s ' + shlex.quote(token) + ' > ' + shlex.quote(target)
+    config = data[0] if isinstance(data, list) else data
+    config.setdefault('modules-right', []).append('custom/victoria-ready')
+    config['custom/victoria-ready'] = {'exec': command, 'interval': 'once', 'format': '', 'tooltip': False}
 
 
 if __name__ == '__main__':
     if len(sys.argv) < 2:
-        sys.exit('Usage: bar_config.py <output-path>')
+        sys.exit('Usage: bar_config.py <output-path> | --check')
+    if sys.argv[1] == '--check':
+        try:
+            current()
+        except (OSError, ValueError) as error:
+            sys.exit(f'Invalid Waybar configuration: {error}')
+        sys.exit(0)
     target = Path(sys.argv[1])
     target.parent.mkdir(parents=True, exist_ok=True)
     mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644

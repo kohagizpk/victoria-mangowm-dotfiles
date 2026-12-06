@@ -15,15 +15,22 @@ import time
 
 from victoria_settings import HOME, MANGO, LOCAL, STATE, atomic, command, check_mango
 ROOT=Path(__file__).resolve().parent
-RUNTIME=Path(os.environ.get('XDG_RUNTIME_DIR') or HOME/'.cache')/'victoria-session'
+import victoria_paths
+RUNTIME=victoria_paths.runtime_dir()/'session'
 
 
 def ensure_overlay():
+    """Create local/performance.conf if missing. config.conf (versioned) already
+    sources it last; it is never edited here (BUG-07/14)."""
     p=LOCAL/'performance.conf'
     if not p.exists():atomic(p,'# Performance mode is off.\n')
-    p=MANGO/'config.conf';text=p.read_text()
-    line='source=./local/performance.conf'
-    if line not in text:atomic(p,text.rstrip()+'\n\n# Temporary performance overrides, after personal settings.\n'+line+'\n')
+
+
+def known_mango_errors():
+    if not shutil.which('mango'):return set()
+    import victoria_generation
+    try:return set(victoria_generation.mango_errors(MANGO/'config.conf')[1])
+    except (OSError,subprocess.SubprocessError):return set()
 
 
 def performance_enabled():
@@ -37,9 +44,11 @@ def performance(enabled=None):
         fcntl.flock(lockfile,fcntl.LOCK_EX)
         ensure_overlay();p=LOCAL/'performance.conf';previous=p.read_text()
         if enabled is None:enabled='animations=0' not in previous
+        # Errors the user's own files already have must not block the toggle.
+        known=known_mango_errors()
         atomic(p,'# Performance mode: temporary; personal preferences are unchanged.\n'+
                ('animations=0\nlayer_animations=0\nblur=0\nblur_layer=0\nshadows=0\nlayer_shadows=0\n' if enabled else ''))
-        try:check_mango()
+        try:check_mango(known=known)
         except Exception:atomic(p,previous);raise
         panel=MANGO.parent/'swaync/config.json'
         if panel.exists():
@@ -59,7 +68,7 @@ def performance(enabled=None):
 
 def hyprlock_config():
     """Generate from the current palette; keep paths outside Hyprlang syntax."""
-    RUNTIME.mkdir(parents=True,exist_ok=True)
+    RUNTIME.mkdir(mode=0o700,parents=True,exist_ok=True)
     colors={}
     palette=Path(os.environ.get('XDG_CACHE_HOME') or HOME/'.cache')/'wallust/victoria-palette.json'
     try:colors=json.loads(palette.read_text())
@@ -92,26 +101,11 @@ def hyprlock_config():
     return target
 
 
-def quickshell_lock():
-    """Lock with the Quickshell bar's lock screen; True once the compositor confirms it."""
-    if not shutil.which('quickshell'):return False
-    ipc=['quickshell','ipc','-p',str(MANGO/'quickshell'),'call','bar']
-    try:
-        if subprocess.run(ipc+['lock'],capture_output=True,timeout=5).returncode:return False
-        for _ in range(100):
-            state=subprocess.run(ipc+['lockStatus'],capture_output=True,text=True,timeout=5).stdout.strip()
-            if state=='locked':return True
-            time.sleep(0.05)
-    except (OSError,subprocess.TimeoutExpired):return False
-    raise RuntimeError('Lock was not confirmed; screens and suspend were left unchanged.')
-
-
 def lock_screen():
-    RUNTIME.mkdir(parents=True,exist_ok=True)
+    RUNTIME.mkdir(mode=0o700,parents=True,exist_ok=True)
     with (RUNTIME/'locking.lock').open('w') as guard:
         fcntl.flock(guard,fcntl.LOCK_EX)
-        # Prefer the Quickshell lock screen; hyprlock/swaylock remain the fallback (Waybar setups).
-        if quickshell_lock():return
+        # One locker for every bar (BUG-05): hyprlock; swaylock only until it is installed.
         state=RUNTIME/'hyprlock.json'
         if state.exists():
             try:
@@ -152,7 +146,7 @@ def set_screens(on,names=None):
 
 
 def screen_resume():
-    RUNTIME.mkdir(parents=True,exist_ok=True)
+    RUNTIME.mkdir(mode=0o700,parents=True,exist_ok=True)
     with (RUNTIME/'screen-power.lock').open('w') as guard:
         fcntl.flock(guard,fcntl.LOCK_EX)
         path=RUNTIME/'screens.json'
@@ -183,7 +177,7 @@ def screen_watch():
     The 60 s timer only covers arming: if the screens were never powered down
     (the user stayed active), the watcher gives up. Once they are off, it waits
     for real activity (swayidle resume) instead of waking them on a timer."""
-    RUNTIME.mkdir(parents=True,exist_ok=True)
+    RUNTIME.mkdir(mode=0o700,parents=True,exist_ok=True)
     with (RUNTIME/'screen-watch.lock').open('w') as guard:
         try:fcntl.flock(guard,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:return
@@ -218,7 +212,7 @@ def screens(on):
     if on:screen_resume();return
     lock_screen()
     if not shutil.which('swayidle'):raise RuntimeError('Install swayidle before turning screens off.')
-    RUNTIME.mkdir(parents=True,exist_ok=True)
+    RUNTIME.mkdir(mode=0o700,parents=True,exist_ok=True)
     with (RUNTIME/'screen-watch.log').open('a') as log:
         subprocess.Popen([sys.executable,str(ROOT/'session-controls.py'),'screen-watch'],stdout=log,stderr=log,start_new_session=True)
 
@@ -243,7 +237,7 @@ def process_token(pid):
 
 
 def idle_restart():
-    RUNTIME.mkdir(parents=True,exist_ok=True)
+    RUNTIME.mkdir(mode=0o700,parents=True,exist_ok=True)
     with (RUNTIME/'idle.lock').open('w') as guard:
         fcntl.flock(guard,fcntl.LOCK_EX)
         state=RUNTIME/'idle.json'

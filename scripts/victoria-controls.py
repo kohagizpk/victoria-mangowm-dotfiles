@@ -66,7 +66,8 @@ def launch(page='appearance', first_run=False):
             self.update_preview()
 
         def load_style(self):
-            palette = backend.MANGO / 'waybar/colors.css'
+            palette = backend.LOCAL / 'current/waybar-colors.css'
+            palette = palette if palette.exists() else backend.MANGO / 'waybar/colors.css'
             palette_text = palette.read_text() if palette.exists() else ''
             colors = dict(re.findall(r'@define-color\s+(\w+)\s+(#[0-9A-Fa-f]{6});', palette_text))
             self.preview_accent = colors.get('color5', '#a88bd8')
