@@ -676,8 +676,20 @@ impl Tray {
                     .await
                     .map_err(err)?;
                 let body = reply.body();
-                let (revision, layout): (u32, OwnedValue) = body.deserialize().map_err(err)?;
-                Ok(json!({"revision": revision, "layout": menu_node(&zvalue_json(&layout))}))
+                type Node = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
+                let (revision, (id, props, children)): (u32, Node) =
+                    body.deserialize().map_err(err)?;
+                let props: serde_json::Map<_, _> = props
+                    .iter()
+                    .map(|(k, v)| (k.clone(), zvalue_json(v)))
+                    .collect();
+                let children: Vec<_> = children
+                    .iter()
+                    .map(|v| menu_node(&zvalue_json(v)))
+                    .collect();
+                Ok(
+                    json!({"revision":revision,"layout":{"id":id,"props":props,"children":children}}),
+                )
             }
             other => {
                 let data = ZValue::from(0i32);

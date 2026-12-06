@@ -1,0 +1,28 @@
+[package]
+name = "victoria-panels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+victoria-common.workspace = true
+victoria-ui.workspace = true
+smithay-client-toolkit = { workspace = true, features = ["xkbcommon"] }
+tiny-skia.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+image = { version = "=0.25.6", default-features = false, features = ["png", "jpeg", "webp"] }
+# meval 0.2 with the nom 8 tokenizer port from upstream PR 35.
+meval = { git = "https://github.com/heiserhorn/meval-rs", rev = "19ba784dce76d406c15c5f3c03c0f92a87079830" }
+bincode = "1.3"
+unicode-normalization = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+zbus = { workspace = true, features = ["blocking-api"] }
+tokio.workspace = true
+futures-lite = "2"
+
+[dev-dependencies]
+sha2 = "0.10"
+

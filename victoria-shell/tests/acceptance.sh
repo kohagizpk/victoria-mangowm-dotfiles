@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Acceptance test of victoria-daemon + victoria-ctl, fully isolated:
-# temporary HOME/XDG dirs, private D-Bus session (dbus-run-session), no
-# system bus, no PulseAudio socket, a fake `mmsg` that replays the fixtures
-# and logs dispatches, and a Wayland display that does not exist (headless).
-# Nothing touches the real HOME, session bus or compositor.
+# Exercise real panels in a private Mango + PipeWire session, then check the
+# daemon CLI against recorded mmsg streams with the compositor unavailable.
+# Both stages use temporary HOME/XDG directories and private D-Bus services.
 #
 #   tests/acceptance.sh            build (debug) if needed and run
 #   VICTORIA_BIN=dir tests/...     use binaries from dir (e.g. target/release)
@@ -26,7 +24,7 @@ check() { # check "label" expected actual
 find_bins() {
     BIN=${VICTORIA_BIN:-}
     if [[ -z "$BIN" ]]; then
-        if [[ -x "$ROOT/target/release/victoria-daemon" && -x "$ROOT/target/release/victoria-ctl" ]]; then
+        if [[ -x "$ROOT/target/release/victoria-daemon" && -x "$ROOT/target/release/victoria-ctl" && -x "$ROOT/target/release/victoria-panels" ]]; then
             BIN="$ROOT/target/release"
         else
             (cd "$ROOT" && cargo build --locked -q) || { echo "build failed" >&2; exit 1; }
@@ -129,6 +127,11 @@ if [[ -z "${VICTORIA_TEST_INNER:-}" ]]; then
 fi
 
 find_bins
+panel_args=(--bin "$BIN")
+if [[ -n ${VICTORIA_TEST_SCREENSHOTS:-} ]]; then
+    panel_args+=(--screens "$VICTORIA_TEST_SCREENSHOTS")
+fi
+python3 "$HERE/panels.py" "${panel_args[@]}" || exit 1
 setup_env
 trap cleanup EXIT
 
@@ -169,7 +172,7 @@ check "v1 quick normalised (weatherOn false)" false "$("$CTL" get quick | jq_py 
 # --- handshake and exit codes ---------------------------------------------------
 check "other display refused (denied → 5)" 5 "$(WAYLAND_DISPLAY=wayland-other VICTORIA_SOCKET="$SOCK" "$CTL" status >/dev/null 2>&1; echo $?)"
 check "unknown operation → 3" 3 "$(ctl_code call shell.exec '{"cmd":"id"}')"
-check "panel not provided → 3" 3 "$(ctl_code panel open control)"
+check "panel without a compositor → 3" 3 "$(ctl_code panel open control)"
 check "logout-confirm stays legacy → 3" 3 "$(ctl_code session action logout-confirm)"
 check "invalid tag → 2" 2 "$(ctl_code tag DP-3 10)"
 check "invalid argument → 2" 2 "$(ctl_code call tag.action '{"output":"DP-3;x","index":1,"action":"view"}')"

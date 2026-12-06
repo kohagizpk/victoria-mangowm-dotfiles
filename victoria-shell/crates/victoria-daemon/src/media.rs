@@ -30,6 +30,12 @@ pub struct Player {
     pub status: String,
     pub title: String,
     pub artist: String,
+    pub art_url: String,
+    pub track: String,
+    pub length: i64,
+    pub position: i64,
+    pub shuffle: bool,
+    pub loop_status: String,
 }
 
 impl Player {
@@ -80,6 +86,21 @@ fn send_snapshot(players: &Players, events: &EventSender) {
 }
 
 fn metadata(map: &HashMap<String, OwnedValue>, player: &mut Player) {
+    player.art_url = map
+        .get("mpris:artUrl")
+        .and_then(|v| <&str>::try_from(v).ok())
+        .unwrap_or("")
+        .into();
+    player.track = map
+        .get("mpris:trackid")
+        .and_then(|v| v.try_clone().ok())
+        .and_then(|v| zbus::zvariant::OwnedObjectPath::try_from(v).ok())
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    player.length = map
+        .get("mpris:length")
+        .and_then(|v| i64::try_from(v).ok())
+        .unwrap_or(0);
     player.title = map
         .get("xesam:title")
         .and_then(|v| v.try_clone().ok())
@@ -94,6 +115,18 @@ fn metadata(map: &HashMap<String, OwnedValue>, player: &mut Player) {
 }
 
 fn apply_props(props: &HashMap<String, OwnedValue>, player: &mut Player) {
+    if let Some(v) = props.get("Position").and_then(|v| i64::try_from(v).ok()) {
+        player.position = v;
+    }
+    if let Some(v) = props.get("Shuffle").and_then(|v| bool::try_from(v).ok()) {
+        player.shuffle = v;
+    }
+    if let Some(v) = props
+        .get("LoopStatus")
+        .and_then(|v| <&str>::try_from(v).ok())
+    {
+        player.loop_status = v.into();
+    }
     if let Some(s) = props
         .get("PlaybackStatus")
         .and_then(|v| v.try_clone().ok())

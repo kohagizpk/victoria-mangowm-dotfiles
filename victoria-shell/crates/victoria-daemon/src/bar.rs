@@ -161,7 +161,14 @@ impl Palette {
 // Wayland globals
 // ---------------------------------------------------------------------------
 
+use sctk::reexports::client as wayland_client;
+use sctk::reexports::protocols::wp::idle_inhibit::zv1::client::{
+    zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
+};
+wayland_client::delegate_noop!(App: ignore ZwpIdleInhibitManagerV1);
+wayland_client::delegate_noop!(App: ignore ZwpIdleInhibitorV1);
 pub struct Wl {
+    pub idle_manager: Option<ZwpIdleInhibitManagerV1>,
     pub conn: Connection,
     pub qh: QueueHandle<App>,
     pub registry: RegistryState,
@@ -185,6 +192,7 @@ impl Wl {
             LayerShell::bind(globals, &qh).map_err(|e| format!("zwlr_layer_shell_v1: {e}"))?;
         let shm = Shm::bind(globals, &qh).map_err(|e| format!("wl_shm: {e}"))?;
         Ok(Wl {
+            idle_manager: globals.bind(&qh, 1..=1, ()).ok(),
             registry: RegistryState::new(globals),
             outputs: OutputState::new(globals, &qh),
             seat: SeatState::new(globals, &qh),
@@ -599,7 +607,9 @@ pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
                     .weather
                     .as_ref()
                     .map(|w| text_chip(chip, w.text.clone(), p.fg, None, false)),
-                Module::Recording => None,
+                Module::Recording => app
+                    .recording
+                    .map(|_| text_chip(chip, "● REC".into(), app.palette.urgent, None, false)),
                 Module::Notifications => {
                     let (n, dnd) = app
                         .notify
@@ -671,7 +681,27 @@ pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
 // Bars
 // ---------------------------------------------------------------------------
 
+struct Inhibitor(ZwpIdleInhibitorV1);
+impl Drop for Inhibitor {
+    fn drop(&mut self) {
+        self.0.destroy();
+    }
+}
+pub fn update_inhibitors(app: &mut App) {
+    let enabled = app.quick.extra.get("caffeine") == Some(&serde_json::Value::Bool(true));
+    let Some(wl) = &app.wl else { return };
+    for b in &mut app.bars {
+        if !enabled {
+            b.inhibitor.take();
+        } else if b.inhibitor.is_none() {
+            b.inhibitor = wl.idle_manager.as_ref().map(|mgr| {
+                Inhibitor(mgr.create_inhibitor(b.surface.layer.wl_surface(), &wl.qh, ()))
+            });
+        }
+    }
+}
 pub struct BarSurface {
+    inhibitor: Option<Inhibitor>,
     pub output: wl_output::WlOutput,
     pub name: String,
     pub surface: Surface,
@@ -716,6 +746,7 @@ fn create_bar(app: &mut App, output: wl_output::WlOutput) {
     layer.commit();
     let surface = Surface::new(wl, layer);
     app.bars.push(BarSurface {
+        inhibitor: None,
         output,
         name,
         surface,
@@ -726,6 +757,7 @@ fn create_bar(app: &mut App, output: wl_output::WlOutput) {
         hits: HitMap::default(),
         palette_hash: 0,
     });
+    update_inhibitors(app);
 }
 
 /// Recreate every bar (position or margin changed).
@@ -1012,6 +1044,37 @@ fn draw_icon(
 }
 
 fn bar_click(app: &mut App, hit: Hit, button: Button, x: f64, y: f64, output: &str) {
+    use victoria_common::ipc::PanelKind;
+    let panel = match &hit {
+        Hit::Script("control", _) => Some((PanelKind::Control, None)),
+        Hit::Calendar => Some((PanelKind::Calendar, None)),
+        Hit::Audio(t) if button == Button::Left => Some((PanelKind::Mixer, Some(t.as_str()))),
+        Hit::Media if button == Button::Left => Some((PanelKind::Media, None)),
+        Hit::Tray(id)
+            if button == Button::Right
+                || app
+                    .tray
+                    .iter()
+                    .any(|i| &i.id == id && i.item_is_menu && button == Button::Left) =>
+        {
+            Some((PanelKind::Tray, Some(id.as_str())))
+        }
+        _ => None,
+    };
+    if let Some((kind, view)) = panel {
+        if crate::server::open_panel(
+            app,
+            kind,
+            Some(output),
+            Some((x as i32, y as i32)),
+            None,
+            view,
+        )
+        .is_ok()
+        {
+            return;
+        }
+    }
     match hit {
         Hit::Tag(index) => {
             let toggle = !matches!(button, Button::Left);

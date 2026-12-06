@@ -9,16 +9,16 @@
   ],
   "$defs": {
     "topic": {
-      "enum": [ "bar", "monitors", "clients", "audio", "notifications", "tray", "media", "quick", "config", "capture", "session" ]
+      "enum": [ "bar", "monitors", "clients", "audio", "notifications", "tray", "media", "quick", "config", "capture", "session", "weather" ]
     },
     "topics": {
       "type": "array",
       "items": { "$ref": "#/$defs/topic" },
       "minItems": 1,
-      "maxItems": 11
+      "maxItems": 12
     },
     "shortString": { "type": "string", "maxLength": 256 },
-    "audioTarget": { "enum": [ "sink", "source", "sink_input", "source_output" ] },
+    "audioTarget": { "enum": [ "sink", "source", "sink-input", "source-output" ] },
     "audioId": {
       "oneOf": [
         { "enum": [ "default", "@default" ] },
@@ -50,6 +50,7 @@
           "properties": {
             "kind": { "enum": [ "control", "mixer", "calendar", "tray", "media", "launcher", "clipboard", "wallpaper", "settings" ] },
             "output": { "type": [ "string", "null" ], "maxLength": 256 },
+            "view": { "$ref": "#/$defs/shortString" }, "seat": { "$ref": "#/$defs/shortString" },
             "anchor": { "type": [ "array", "null" ], "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 } } } } } },
         { "if": { "properties": { "op": { "const": "panel.close" } } }, "then": { "required": [ "args" ], "properties": { "args": {
           "required": [ "kind" ], "properties": { "kind": { "type": "string" } } } } } },
@@ -69,7 +70,7 @@
           "properties": { "target": { "enum": [ "sink", "source" ] }, "id": { "type": "integer", "minimum": 0 } } } } } },
         { "if": { "properties": { "op": { "const": "quick.set" } } }, "then": { "required": [ "args" ], "properties": { "args": {
           "required": [ "key", "value" ],
-          "properties": { "key": { "enum": [ "nightLight", "nightTemp", "dnd", "nightMode", "nightStart", "nightEnd", "wallRotate", "wallInterval", "weatherOn", "weatherCity" ] } } } } } },
+          "properties": { "key": { "enum": [ "caffeine", "nightLight", "nightTemp", "dnd", "nightMode", "nightStart", "nightEnd", "wallRotate", "wallInterval", "weatherOn", "weatherCity" ] } } } } } },
         { "if": { "properties": { "op": { "const": "media.action" } } }, "then": { "required": [ "args" ], "properties": { "args": {
           "required": [ "action" ],
           "properties": {
@@ -99,7 +100,7 @@
             "value": { "type": "number" },
             "output": { "type": [ "string", "null" ], "maxLength": 256 } } } } } },
         { "if": { "properties": { "op": { "const": "capture.action" } } }, "then": { "required": [ "args" ], "properties": { "args": {
-          "required": [ "kind" ], "properties": { "kind": { "enum": [ "region", "screen", "record-start", "record-stop" ] } } } } } },
+          "required": [ "kind" ], "properties": { "kind": { "enum": [ "region", "window", "screen", "annotate", "record-start", "record-stop" ] } } } } } },
         { "if": { "properties": { "op": { "const": "service.lease" } } }, "then": { "required": [ "args" ], "properties": { "args": {
           "required": [ "topic", "on" ], "properties": { "topic": { "$ref": "#/$defs/topic" }, "on": { "type": "boolean" } } } } } }
       ]

@@ -66,6 +66,7 @@ pub struct Server {
     listener: Option<RegistrationToken>,
     conns: BTreeMap<u64, Conn>,
     next: u64,
+    launching: HashMap<String, (u32, bool)>,
     pub epoch: String,
     seq: u64,
     sweep: Option<RegistrationToken>,
@@ -103,6 +104,10 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
 }
 
 impl Server {
+    pub fn panel_exited(&mut self, pid: u32) {
+        self.launching.retain(|_, v| v.0 != pid);
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -552,6 +557,19 @@ fn dispatch(app: &mut App, r: Responder, op: Op) -> Answer {
                 .with("display", json!(ours));
                 return Some((r, Err(e)));
             }
+            let mut closing = false;
+            if role.starts_with("panels/") {
+                let pid = app.server.conns[&client].pid as u32;
+                if app.server.conns.values().any(|c| c.role == role)
+                    || app.server.launching.get(&role).is_some_and(|v| v.0 != pid)
+                {
+                    return Some((
+                        r,
+                        Err(ErrorBody::new(ErrorCode::Busy, "panel already open")),
+                    ));
+                }
+                closing = app.server.launching.get(&role).is_some_and(|v| v.1);
+            }
             if let Some(c) = app.server.conns.get_mut(&client) {
                 c.hello = true;
                 c.role = role;
@@ -561,6 +579,7 @@ fn dispatch(app: &mut App, r: Responder, op: Op) -> Answer {
                 Ok(json!({
                     "v": ipc::PROTOCOL_VERSION,
                     "daemon": "victoria-daemon",
+                    "closing": closing,
                     "version": env!("CARGO_PKG_VERSION"),
                     "display": ours,
                     "epoch": app.server.epoch,
@@ -618,23 +637,34 @@ fn dispatch(app: &mut App, r: Responder, op: Op) -> Answer {
         } => Some((r, crate::config::apply(app, base_revision, settings, quick))),
         Op::ConfigReload => Some((r, crate::config::reload(app))),
         Op::QuickSet { key, value } => Some((r, crate::config::quick_set(app, &key, value))),
-        Op::PanelOpen { kind, .. } | Op::PanelClose { kind } => Some((
+        Op::PanelOpen {
+            kind,
+            output,
+            anchor,
+            seat,
+            view,
+        } => Some((
             r,
-            Err(ErrorBody::new(
-                ErrorCode::Unsupported,
-                format!(
-                    "panel {:?} is not provided by this daemon yet",
-                    kind.as_str()
-                ),
-            )),
+            open_panel(
+                app,
+                kind,
+                output.as_deref(),
+                anchor,
+                seat.as_deref(),
+                view.as_deref(),
+            ),
         )),
-        Op::CaptureAction { .. } => Some((
-            r,
-            Err(ErrorBody::new(
-                ErrorCode::Unsupported,
-                "capture is handled by the legacy scripts",
-            )),
-        )),
+        Op::PanelClose { kind, seat } => {
+            let key = panel_key(kind, seat.as_deref());
+            if let Some(v) = app.server.launching.get_mut(&key) {
+                v.1 = true;
+            }
+            if let Some(c) = app.server.conns.values().find(|c| c.role == key) {
+                let _ = c.stream.shutdown(std::net::Shutdown::Write);
+            }
+            Some((r, Ok(json!({}))))
+        }
+        Op::CaptureAction { kind } => Some((r, capture(app, kind))),
         Op::SessionAction { action } => crate::session::action(app, action, r),
         Op::SessionSwitch { backend } => Some((r, crate::session::switch(backend))),
         Op::AudioSet { target, id, value } => {
@@ -722,6 +752,160 @@ fn dispatch(app: &mut App, r: Responder, op: Op) -> Answer {
             output,
         } => Some((r, crate::osd::show(app, kind, value, output))),
     }
+}
+
+fn panel_key(kind: ipc::PanelKind, seat: Option<&str>) -> String {
+    format!(
+        "panels/{}/{}",
+        kind.as_str(),
+        seat.map(str::to_owned)
+            .unwrap_or_else(|| std::env::var("XDG_SEAT").unwrap_or_else(|_| "seat0".into()))
+    )
+}
+
+pub fn open_panel(
+    app: &mut App,
+    kind: ipc::PanelKind,
+    output: Option<&str>,
+    anchor: Option<(i32, i32)>,
+    seat: Option<&str>,
+    view: Option<&str>,
+) -> Result<Value, ErrorBody> {
+    if matches!(kind, ipc::PanelKind::Settings | ipc::PanelKind::Wallpaper) {
+        return Err(ErrorBody::new(ErrorCode::Unsupported, "legacy panel"));
+    }
+    if app.wl.is_none() {
+        return Err(ErrorBody::new(
+            ErrorCode::Unsupported,
+            "Wayland display unavailable",
+        ));
+    }
+    if kind == ipc::PanelKind::Media && !app.settings.enable_mpris {
+        return Err(ErrorBody::new(ErrorCode::Unavailable, "MPRIS disabled"));
+    }
+    let role = panel_key(kind, seat);
+    if let Some(pid) = app.server.launching.get(&role).map(|v| v.0).or_else(|| {
+        app.server
+            .conns
+            .values()
+            .find(|c| c.role == role)
+            .map(|c| c.pid as u32)
+    }) {
+        return Ok(json!({"pid":pid,"existing":true}));
+    }
+    let exe = std::env::current_exe()
+        .map_err(|e| ErrorBody::new(ErrorCode::Unavailable, e.to_string()))?
+        .with_file_name("victoria-panels");
+    let mut argv = vec![exe.to_string_lossy().into_owned(), kind.as_str().into()];
+    if let Some(out) = output.or_else(|| {
+        app.mango
+            .monitors
+            .iter()
+            .find(|m| m.active)
+            .map(|m| m.name.as_str())
+    }) {
+        argv.extend(["--output".into(), out.into()]);
+    }
+    if let Some((x, y)) = anchor {
+        argv.extend(["--anchor".into(), x.to_string(), y.to_string()]);
+    }
+    if let Some(seat) = seat {
+        argv.extend(["--seat".into(), seat.into()]);
+    }
+    if let Some(view) = view {
+        argv.extend(["--view".into(), view.into()]);
+    }
+    let pid = crate::spawn_argv(app, &argv).map_err(|e| {
+        ErrorBody::new(
+            if e.kind() == io::ErrorKind::NotFound {
+                ErrorCode::Unsupported
+            } else {
+                ErrorCode::Unavailable
+            },
+            e.to_string(),
+        )
+    })?;
+    app.children.insert(pid, crate::ChildKind::Panel);
+    app.server.launching.insert(role, (pid, false));
+    Ok(json!({"pid":pid}))
+}
+
+fn capture(app: &mut App, kind: ipc::CaptureKind) -> Result<Value, ErrorBody> {
+    use ipc::CaptureKind::*;
+    let err = |e: io::Error| ErrorBody::new(ErrorCode::Unavailable, e.to_string());
+    let mut argv = Vec::new();
+    match kind {
+        RecordStop => {
+            if let Some(pid) = app.recording {
+                if unsafe { libc::kill(pid as i32, libc::SIGINT) } < 0 {
+                    return Err(err(io::Error::last_os_error()));
+                }
+            }
+            return Ok(json!({"stopping":app.recording.is_some()}));
+        }
+        RecordStart => {
+            if let Some(pid) = app.recording {
+                return Ok(json!({"pid":pid}));
+            }
+            let dir = PathBuf::from(
+                std::env::var_os("HOME").ok_or_else(|| ErrorBody::invalid("HOME missing"))?,
+            )
+            .join("Videos/Recordings");
+            std::fs::create_dir_all(&dir).map_err(err)?;
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            argv.extend([
+                "wf-recorder".into(),
+                "-f".into(),
+                dir.join(format!("Recording_{stamp}.mp4"))
+                    .to_string_lossy()
+                    .into_owned(),
+            ]);
+            // wf-recorder prompts on stdin if a multi-output session lacks -o.
+            // Wayland output names are already available during Mango IPC startup.
+            let output = app
+                .mango
+                .monitors
+                .iter()
+                .find(|m| m.active)
+                .map(|m| &m.name)
+                .or_else(|| app.bars.first().map(|bar| &bar.name));
+            if let Some(name) = output.filter(|name| !name.is_empty()) {
+                argv.extend(["-o".into(), name.clone()]);
+            }
+        }
+        _ => {
+            argv.push(
+                victoria_common::paths::scripts_dir()
+                    .join("screenshot.sh")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            argv.push(
+                match kind {
+                    Window => "window",
+                    Screen => "screen",
+                    _ => "region",
+                }
+                .into(),
+            );
+            if kind == Annotate {
+                argv.push("--edit".into());
+            }
+        }
+    }
+    let pid = crate::spawn_argv(app, &argv).map_err(err)?;
+    if kind == RecordStart {
+        app.recording = Some(pid);
+        app.children.insert(pid, crate::ChildKind::Recorder);
+        app.publish(Topic::Capture, app.topic_snapshot(Topic::Capture));
+        app.bar_changed();
+    } else {
+        app.children.insert(pid, crate::ChildKind::Screenshot);
+    }
+    Ok(json!({"pid":pid}))
 }
 
 fn audio_off() -> ErrorBody {

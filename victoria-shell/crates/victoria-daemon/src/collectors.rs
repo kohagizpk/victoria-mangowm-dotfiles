@@ -109,6 +109,7 @@ pub fn module_resource(m: Module) -> Option<Resource> {
 pub fn topic_resource(t: Topic) -> Option<Resource> {
     Some(match t {
         Topic::Audio => Resource::Audio,
+        Topic::Weather => Resource::Weather,
         Topic::Media => Resource::Mpris,
         Topic::Tray => Resource::Tray,
         Topic::Monitors | Topic::Clients => Resource::Mango,
@@ -152,7 +153,9 @@ pub fn demand(input: &DemandInput<'_>) -> BTreeMap<Resource, usize> {
         let Some(r) = topic_resource(*topic) else {
             continue;
         };
-        if r == Resource::Mpris && !input.enable_mpris {
+        if (r == Resource::Mpris && !input.enable_mpris)
+            || (r == Resource::Weather && !input.quick.weather_active())
+        {
             continue;
         }
         *out.entry(r).or_insert(0) += n;
@@ -1193,6 +1196,7 @@ fn fetch_weather(app: &mut App) {
                             });
                             app.collectors.data.weather_error = None;
                             app.collectors.weather_backoff = Duration::ZERO;
+                            app.publish(Topic::Weather, app.topic_snapshot(Topic::Weather));
                             app.bar_changed();
                             if app.collectors.refs.active(Resource::Weather) {
                                 schedule_weather(app, WEATHER_CACHE);
@@ -1223,6 +1227,7 @@ fn fetch_weather(app: &mut App) {
 
 fn weather_failed(app: &mut App, why: &str) {
     app.collectors.data.weather_error = Some(why.to_owned());
+    app.publish(Topic::Weather, app.topic_snapshot(Topic::Weather));
     app.collectors.weather_backoff = next_backoff(app.collectors.weather_backoff);
     let delay = app.collectors.weather_backoff;
     if app.collectors.refs.active(Resource::Weather) {

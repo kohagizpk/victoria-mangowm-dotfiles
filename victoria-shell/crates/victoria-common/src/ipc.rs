@@ -179,10 +179,11 @@ pub enum Topic {
     Config,
     Capture,
     Session,
+    Weather,
 }
 
 impl Topic {
-    pub const ALL: [Topic; 11] = [
+    pub const ALL: [Topic; 12] = [
         Topic::Bar,
         Topic::Monitors,
         Topic::Clients,
@@ -194,6 +195,7 @@ impl Topic {
         Topic::Config,
         Topic::Capture,
         Topic::Session,
+        Topic::Weather,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -209,6 +211,7 @@ impl Topic {
             Topic::Config => "config",
             Topic::Capture => "capture",
             Topic::Session => "session",
+            Topic::Weather => "weather",
         }
     }
 
@@ -416,6 +419,8 @@ impl OsdKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureKind {
+    Window,
+    Annotate,
     Region,
     Screen,
     RecordStart,
@@ -426,6 +431,8 @@ impl CaptureKind {
     pub fn parse(s: &str) -> Option<CaptureKind> {
         Some(match s {
             "region" => CaptureKind::Region,
+            "window" => CaptureKind::Window,
+            "annotate" => CaptureKind::Annotate,
             "screen" => CaptureKind::Screen,
             "record-start" => CaptureKind::RecordStart,
             "record-stop" => CaptureKind::RecordStop,
@@ -491,8 +498,11 @@ pub enum Op {
         kind: PanelKind,
         output: Option<String>,
         anchor: Option<(i32, i32)>,
+        seat: Option<String>,
+        view: Option<String>,
     },
     PanelClose {
+        seat: Option<String>,
         kind: PanelKind,
     },
     SessionAction {
@@ -678,11 +688,14 @@ impl Op {
                         .ok_or_else(|| ErrorBody::invalid(format!("unknown panel {kind:?}")))?,
                     output: opt_s(m, "output")?,
                     anchor,
+                    seat: opt_s(m, "seat")?,
+                    view: opt_s(m, "view")?,
                 }
             }
             "panel.close" => {
                 let kind = s(m, "kind")?;
                 Op::PanelClose {
+                    seat: opt_s(m, "seat")?,
                     kind: PanelKind::parse(kind)
                         .ok_or_else(|| ErrorBody::invalid(format!("unknown panel {kind:?}")))?,
                 }

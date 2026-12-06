@@ -5,6 +5,7 @@ members = [
     "crates/victoria-ui",
     "crates/victoria-ctl",
     "crates/victoria-daemon",
+    "crates/victoria-panels",
 ]
 
 [workspace.package]

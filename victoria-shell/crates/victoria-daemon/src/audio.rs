@@ -537,33 +537,41 @@ impl AudioHandle {
             }
         };
         self.with_context(move |ctx| {
-            let (p, f) = (pending.clone(), finish.clone());
+            let mut intro = ctx.introspect();
             let set_cb = move |ok: bool| {
-                if let Ok(mut p) = p.lock() {
-                    p.1 = ok;
-                    f(&mut p);
+                if !ok {
+                    if let Ok(mut state) = pending.lock() {
+                        state.0 = 1;
+                        state.1 = false;
+                        finish(&mut state);
+                    }
+                    return;
+                }
+                for &stream in &to_move {
+                    let (p, f) = (pending.clone(), finish.clone());
+                    let cb: Box<dyn FnMut(bool)> = Box::new(move |moved| {
+                        if let Ok(mut state) = p.lock() {
+                            if !moved {
+                                state.2.push(stream);
+                            }
+                            f(&mut state);
+                        }
+                    });
+                    drop(match target {
+                        AudioTarget::Sink => {
+                            intro.move_sink_input_by_index(stream, index, Some(cb))
+                        }
+                        _ => intro.move_source_output_by_index(stream, index, Some(cb)),
+                    });
+                }
+                if let Ok(mut state) = pending.lock() {
+                    finish(&mut state);
                 }
             };
             drop(match target {
                 AudioTarget::Sink => ctx.set_default_sink(&name, set_cb),
                 _ => ctx.set_default_source(&name, set_cb),
             });
-            let mut intro = ctx.introspect();
-            for stream in to_move {
-                let (p, f) = (pending.clone(), finish.clone());
-                let cb: Box<dyn FnMut(bool)> = Box::new(move |ok| {
-                    if let Ok(mut p) = p.lock() {
-                        if !ok {
-                            p.2.push(stream);
-                        }
-                        f(&mut p);
-                    }
-                });
-                drop(match target {
-                    AudioTarget::Sink => intro.move_sink_input_by_index(stream, index, Some(cb)),
-                    _ => intro.move_source_output_by_index(stream, index, Some(cb)),
-                });
-            }
         });
         Ok(())
     }

@@ -64,6 +64,10 @@ pub enum ChildKind {
     Weather,
     Cava,
     Lock,
+    Panel,
+    Recorder,
+    NightLight,
+    Screenshot,
     Spawned,
 }
 
@@ -115,6 +119,9 @@ pub struct App {
     pub popup: PopupWatcher,
     pub children: HashMap<u32, ChildKind>,
     pub server: Server,
+    pub recording: Option<u32>,
+    night_pid: Option<u32>,
+    night_args: Vec<String>,
     pub audio: AudioHandle,
     pub dbus: dbus::DbusHandle,
     pub notify: SharedStore,
@@ -140,7 +147,60 @@ impl App {
     }
 
     /// Settings or quick settings changed (load, apply, external edit).
+    fn night_light(&mut self) {
+        let mut argv = vec![];
+        if self.quick.night_light && self.wl.is_some() {
+            let temp = self.quick.night_temp;
+            let scheduled = self.quick.night_mode == "schedule";
+            argv = vec![
+                "wlsunset".into(),
+                "-t".into(),
+                temp.to_string(),
+                "-T".into(),
+                if scheduled {
+                    6500.max(temp + 1)
+                } else {
+                    temp + 1
+                }
+                .to_string(),
+            ];
+            if scheduled {
+                argv.extend([
+                    "-S".into(),
+                    self.quick.night_end.clone(),
+                    "-s".into(),
+                    self.quick.night_start.clone(),
+                    "-d".into(),
+                    "1".into(),
+                ]);
+            } else {
+                argv.extend(["-S".into(), "00:00".into(), "-s".into(), "00:01".into()]);
+            }
+        }
+        if self.night_args != argv {
+            self.night_args = argv;
+            if let Some(pid) = self.night_pid {
+                terminate(pid);
+            } else {
+                self.start_night();
+            }
+        }
+    }
+    fn start_night(&mut self) {
+        if self.night_args.is_empty() {
+            return;
+        }
+        match spawn_argv(self, &self.night_args.clone()) {
+            Ok(pid) => {
+                self.night_pid = Some(pid);
+                self.children.insert(pid, ChildKind::NightLight);
+            }
+            Err(e) => self.warn("Night light unavailable", &e.to_string()),
+        }
+    }
     pub fn settings_changed(&mut self) {
+        bar::update_inhibitors(self);
+        self.night_light();
         let old_palette = self.palette.clone();
         self.palette = Palette::load(&self.settings.color_mode, &self.settings.accent);
         if let Ok(mut store) = self.notify.lock() {
@@ -402,7 +462,16 @@ impl App {
             Topic::Media => media::snapshot(&self.media),
             Topic::Quick => self.quick.to_value(),
             Topic::Config => config::snapshot(self),
-            Topic::Capture => json!({"recording": false}),
+            Topic::Capture => json!({"recording": self.recording.is_some()}),
+            Topic::Weather => {
+                let reading = self
+                    .collectors
+                    .data
+                    .weather
+                    .as_ref()
+                    .filter(|w| w.city == self.quick.weather_city);
+                json!({"city":self.quick.weather_city,"text":reading.map(|w| &w.text),"error":self.collectors.data.weather_error, "at":reading.and_then(|w|w.at.duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_secs())})
+            }
             Topic::Session => self.session.status(),
         }
     }
@@ -528,7 +597,28 @@ fn reap(app: &mut App) {
                 collectors::child_exited(app, pid, kind)
             }
             Some(ChildKind::Lock) => session::lock_exited(app, pid, success),
-            Some(ChildKind::Spawned) | None => {}
+            Some(ChildKind::Panel) => app.server.panel_exited(pid),
+            Some(ChildKind::NightLight) => {
+                app.night_pid = None;
+                if libc::WIFSIGNALED(status) && libc::WTERMSIG(status) == libc::SIGTERM {
+                    app.start_night();
+                } else if !success {
+                    app.warn("Night light unavailable", "wlsunset exited");
+                }
+            }
+            Some(ChildKind::Recorder) => {
+                app.recording = None;
+                app.publish(Topic::Capture, app.topic_snapshot(Topic::Capture));
+                app.bar_changed();
+                if !success {
+                    app.warn("Recording stopped", "wf-recorder exited with an error");
+                }
+            }
+            Some(ChildKind::Screenshot) if !success => app.warn(
+                "Screenshot failed",
+                "The capture helper exited with an error",
+            ),
+            Some(ChildKind::Screenshot | ChildKind::Spawned) | None => {}
         }
     }
 }
@@ -688,9 +778,13 @@ fn run() -> Result<(), String> {
         popup: PopupWatcher::new(),
         children: HashMap::new(),
         server: Server::default(),
+        recording: None,
+        night_pid: None,
+        night_args: vec![],
         audio: AudioHandle::new(audio_tx),
-        dbus: dbus::DbusHandle::default(),
-        notify: store.clone(),
+        // Output enumeration can enable the tray and MPRIS immediately.
+        dbus: dbus::DbusHandle::spawn(store.clone(), dbus_tx),
+        notify: store,
         notify_owned: None,
         dbus_error: None,
         media: Vec::new(),
@@ -726,7 +820,6 @@ fn run() -> Result<(), String> {
 
     server::start(&mut app, socket.clone()).map_err(|e| format!("{}: {e}", socket.display()))?;
     app.socket_up = true;
-    app.dbus = dbus::DbusHandle::spawn(store, dbus_tx);
     app.dbus.send(DbusCmd::Session(session::SessionCmd::Watch));
     if let Err(e) = watch_config(&handle) {
         eprintln!("victoria-daemon: config watch unavailable: {e}");
@@ -741,6 +834,11 @@ fn run() -> Result<(), String> {
 
     // Orderly shutdown: socket first (clients see EOF), then services.
     server::stop(&mut app);
+    if let Some(pid) = app.recording {
+        unsafe {
+            libc::kill(pid as i32, libc::SIGINT);
+        }
+    }
     mango::stop(&mut app, &handle);
     audio::cancel_reconnect(&mut app);
     app.audio.stop();
@@ -748,7 +846,12 @@ fn run() -> Result<(), String> {
     let pids: Vec<u32> = app
         .children
         .iter()
-        .filter(|(_, k)| matches!(k, ChildKind::Cava | ChildKind::Weather | ChildKind::Mmsg))
+        .filter(|(_, k)| {
+            matches!(
+                k,
+                ChildKind::Cava | ChildKind::Weather | ChildKind::Mmsg | ChildKind::NightLight
+            )
+        })
         .map(|(p, _)| *p)
         .collect();
     for pid in pids {

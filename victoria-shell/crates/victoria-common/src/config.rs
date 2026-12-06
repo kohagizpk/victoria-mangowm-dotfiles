@@ -1055,6 +1055,7 @@ fn valid_hhmm(s: &str) -> bool {
 
 /// Keys `quick.set` may change and how each is validated.
 pub const QUICK_KEYS: &[&str] = &[
+    "caffeine",
     "nightLight",
     "nightTemp",
     "dnd",
@@ -1070,7 +1071,9 @@ pub const QUICK_KEYS: &[&str] = &[
 fn validate_quick_key(key: &str, v: &Value, out: &mut Vec<Diagnostic>) {
     let p = format!("/{}", pointer_token(key));
     match key {
-        "nightLight" | "dnd" | "wallRotate" | "weatherOn" => check_kind(v, Kind::Bool, &p, out),
+        "caffeine" | "nightLight" | "dnd" | "wallRotate" | "weatherOn" => {
+            check_kind(v, Kind::Bool, &p, out)
+        }
         "nightTemp" => match v.as_u64() {
             Some(1000..=10000) => {}
             _ => out.push(Diagnostic::new(

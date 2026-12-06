@@ -164,7 +164,7 @@ pub struct TextRenderer {
     tick: u64,
     tried: HashSet<char>,
     fallbacks: Vec<PathBuf>,
-    coverage: Vec<Vec<u32>>,
+    coverage: Vec<std::sync::Arc<cosmic_text::Font>>,
 }
 
 fn load(db: &mut fontdb::Database, path: &Path) -> bool {
@@ -217,10 +217,7 @@ impl TextRenderer {
             .build_global();
         let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
         let ids: Vec<fontdb::ID> = fonts.db().faces().map(|f| f.id).collect();
-        let coverage = ids
-            .iter()
-            .filter_map(|id| fonts.get_font(*id).map(|f| f.unicode_codepoints().to_vec()))
-            .collect();
+        let coverage = ids.iter().filter_map(|id| fonts.get_font(*id)).collect();
         TextRenderer {
             fonts,
             swash: SwashCache::new(),
@@ -247,10 +244,9 @@ impl TextRenderer {
     }
 
     fn covered(&self, c: char) -> bool {
-        let cp = c as u32;
         self.coverage
             .iter()
-            .any(|list| list.binary_search(&cp).is_ok())
+            .any(|font| font.rustybuzz().glyph_index(c).is_some())
     }
 
     /// Load a fallback face for codepoints no loaded face has.
@@ -265,7 +261,9 @@ impl TextRenderer {
             })
             .collect();
         for c in missing {
-            self.tried.insert(c);
+            if !self.tried.insert(c) {
+                continue;
+            }
             if self.fallbacks.len() >= MAX_FALLBACKS {
                 return;
             }
@@ -287,7 +285,7 @@ impl TextRenderer {
                     .collect();
                 for id in new {
                     if let Some(font) = self.fonts.get_font(id) {
-                        self.coverage.push(font.unicode_codepoints().to_vec());
+                        self.coverage.push(font);
                     }
                 }
                 // Font matches were cached without the new face.
@@ -321,7 +319,12 @@ impl TextRenderer {
             Weight::NORMAL
         });
         buffer.set_size(&mut self.fonts, None, None);
-        buffer.set_text(&mut self.fonts, text, attrs, Shaping::Advanced);
+        let shaping = if text.is_ascii() {
+            Shaping::Basic
+        } else {
+            Shaping::Advanced
+        };
+        buffer.set_text(&mut self.fonts, text, attrs, shaping);
         buffer.shape_until_scroll(&mut self.fonts, false);
         let mut glyphs = Vec::new();
         let mut width: f32 = 0.0;

@@ -24,6 +24,11 @@ if [[ -z "${VICTORIA_BIN:-}" ]]; then
     VICTORIA_BIN="$ROOT/target/release"
 fi
 find_bins
+panel_args=(--bin "$BIN" --perf)
+if [[ -n ${VICTORIA_TEST_TIMINGS:-} ]]; then
+    panel_args+=(--timings "$VICTORIA_TEST_TIMINGS")
+fi
+python3 "$HERE/panels.py" "${panel_args[@]}" || exit 1
 setup_env
 trap cleanup EXIT
 
