@@ -121,10 +121,14 @@ enum Kind {
     Item { icon: String, sub: String },
     /// Segmented tab.
     Tab,
-    /// Artwork.
+    /// Compact tab of the media player switcher.
+    Pill,
+    /// Square album artwork; a theme icon or a note when there is none.
     Cover,
-    /// Track title and artist, centred.
+    /// Track title over the artist, left-aligned beside the cover.
     Track(String),
+    /// Seek bar: elapsed time (label) and total length above the track.
+    Seek(String),
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Cell {

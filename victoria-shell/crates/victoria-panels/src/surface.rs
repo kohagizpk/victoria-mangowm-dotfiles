@@ -127,6 +127,8 @@ struct State {
     tiles: Vec<Tile>,
     width: u32,
     height: u32,
+    /// Height last requested for a panel that fits its rows (Media).
+    fit: u32,
     first: bool,
     started: bool,
     dirty: bool,
@@ -182,7 +184,8 @@ pub(super) fn run(opts: Options, m: Model, rx: Channel<Update>) -> Result<()> {
         PanelKind::Control => (420, 880),
         PanelKind::Calendar => (340, 410),
         PanelKind::Mixer => (420, 560),
-        PanelKind::Media => (360, 520),
+        // Horizontal card; the height then fits the rows (`fit_height`).
+        PanelKind::Media => (440, 224),
         PanelKind::Tray => (320, 420),
         _ => (520, 480),
     };
@@ -214,6 +217,7 @@ pub(super) fn run(opts: Options, m: Model, rx: Channel<Update>) -> Result<()> {
         tiles: vec![],
         width,
         height,
+        fit: 0,
         first: true,
         started: false,
         dirty: true,
@@ -258,7 +262,11 @@ pub(super) fn run(opts: Options, m: Model, rx: Channel<Update>) -> Result<()> {
     });
     let (ow, oh) = usable.unwrap_or((1920, 1080));
     app.width = width.min((ow - 8).max(1) as u32);
-    app.height = height.min((oh - 50).max(1) as u32);
+    app.height = app
+        .fit_height()
+        .unwrap_or(height)
+        .min((oh - 50).max(1) as u32);
+    app.fit = app.height;
     let surface = compositor.create_surface(&qh);
     let scale = scales.attach(&surface, &qh);
     let ns = match opts.kind {
@@ -430,16 +438,32 @@ fn cell_height(c: &Cell) -> f64 {
         Kind::Badge(_) | Kind::Volume { .. } => 48.,
         Kind::Chip(_) => 30.,
         Kind::Square(_) => 64.,
-        Kind::Media(_) | Kind::Play(_) => 58.,
+        Kind::Media(_) => 58.,
+        Kind::Play(_) => 50.,
         Kind::Note(_) => 50.,
         Kind::Day(true) => 22.,
         Kind::Day(false) => 36.,
         Kind::Month => 36.,
         Kind::Item { .. } => 44.,
         Kind::Tab => 34.,
-        Kind::Cover => 232.,
-        Kind::Track(_) => 48.,
+        Kind::Pill => 28.,
+        Kind::Cover | Kind::Track(_) => 64.,
+        Kind::Seek(_) => 30.,
     }
+}
+/// Content-space (y, height) of every row and the total content height.
+fn row_spans(rows: &[Vec<Cell>]) -> (Vec<(f64, f64)>, f64) {
+    let mut spans = Vec::with_capacity(rows.len());
+    let mut y = 0.;
+    for (i, row) in rows.iter().enumerate() {
+        if i > 0 && is_section(row) && !row[0].label.is_empty() {
+            y += 8.;
+        }
+        let h = row.iter().map(cell_height).fold(0., f64::max);
+        spans.push((y, h));
+        y += h + row_gap(row);
+    }
+    (spans, (y - 8.).max(0.))
 }
 fn is_section(row: &[Cell]) -> bool {
     row.first().is_some_and(|c| c.kind == Kind::Section)
@@ -447,6 +471,8 @@ fn is_section(row: &[Cell]) -> bool {
 fn cell_gap(row: &[Cell]) -> f64 {
     if row.iter().any(|c| matches!(c.kind, Kind::Day(_))) {
         4.
+    } else if row.iter().any(|c| c.kind == Kind::Cover) {
+        14.
     } else {
         8.
     }
@@ -468,6 +494,15 @@ impl State {
         self.backdrop
             .as_ref()
             .is_some_and(|b| b.layer.wl_surface() == surface)
+    }
+    /// The Media card hugs its rows: no dead space under the controls.
+    fn fit_height(&self) -> Option<u32> {
+        (self.m.kind == PanelKind::Media).then(|| {
+            let (_, content) = row_spans(&self.m.rows());
+            let (top, _) = self.viewport();
+            let foot = if self.m.error.is_empty() { 14. } else { 36. };
+            (top + content + foot).ceil().max(96.) as u32
+        })
     }
     fn viewport(&self) -> (f64, f64) {
         let top = if self.m.search() { 102. } else { 50. };
@@ -520,18 +555,7 @@ impl State {
         }
         let (top, bottom) = self.viewport();
         let inner = width - 2. * PAD;
-        // Vertical positions of every row in content coordinates.
-        let mut spans = Vec::with_capacity(rows.len());
-        let mut y = 0.;
-        for (i, row) in rows.iter().enumerate() {
-            if i > 0 && is_section(row) && !row[0].label.is_empty() {
-                y += 8.;
-            }
-            let h = row.iter().map(cell_height).fold(0., f64::max);
-            spans.push((y, h));
-            y += h + row_gap(row);
-        }
-        let content = (y - 8.).max(0.);
+        let (spans, content) = row_spans(&rows);
         let max_scroll = (content - (bottom - top)).max(0.);
         self.target = self.target.clamp(0., max_scroll);
         self.scroll = self.scroll.clamp(0., max_scroll);
@@ -644,6 +668,14 @@ impl State {
             return;
         }
         self.dirty = false;
+        // Players or an error appeared: ask the compositor for the new
+        // height; the configure that answers it repaints at that size.
+        if let Some(want) = self.fit_height().filter(|&h| h != self.fit) {
+            self.fit = want;
+            if let Some(win) = &self.window {
+                win.layer.set_size(self.width, want);
+            }
+        }
         // Ease towards the scroll target, one step per frame.
         let delta = self.target - self.scroll;
         self.scroll = if delta.abs() < 0.5 {
@@ -1519,7 +1551,15 @@ fn paint(c: &mut Canvas<'_>, clip: &Region, text: &mut TextRenderer, th: &Theme,
             );
         }
         Kind::Play(filled) => {
-            let side = if *filled { 34. * s } else { 30. * s };
+            // Spread transport row of the Media panel: bigger targets than
+            // the fixed-width buttons of the Control Center card.
+            let large = w >= 56. * s;
+            let side = match (large, *filled) {
+                (true, true) => 46. * s,
+                (true, false) => 38. * s,
+                (false, true) => 34. * s,
+                (false, false) => 30. * s,
+            };
             let (bx, by) = (x + (w - side) * 0.5, y + (h - side) * 0.5);
             let ink = if *filled {
                 let bg = if t.hot {
@@ -1527,7 +1567,8 @@ fn paint(c: &mut Canvas<'_>, clip: &Region, text: &mut TextRenderer, th: &Theme,
                 } else {
                     th.p.accent
                 };
-                rounded(c, clip, bx, by, side, side, 11. * s, bg.color(1.));
+                let radius = if large { side * 0.5 } else { 11. * s };
+                rounded(c, clip, bx, by, side, side, radius, bg.color(1.));
                 th.ink.color(1.)
             } else {
                 if t.hot {
@@ -1535,15 +1576,12 @@ fn paint(c: &mut Canvas<'_>, clip: &Region, text: &mut TextRenderer, th: &Theme,
                 }
                 th.fg(0.85)
             };
-            glyph(
-                c,
-                clip,
-                text,
-                &cell.label,
-                15. * s,
-                ink,
-                [bx, by, side, side],
-            );
+            let px = match (large, *filled) {
+                (true, true) => 20. * s,
+                (true, false) => 17. * s,
+                _ => 15. * s,
+            };
+            glyph(c, clip, text, &cell.label, px, ink, [bx, by, side, side]);
         }
         Kind::Note(body) => {
             let bg = if t.hot { th.fg(0.08) } else { th.fg(0.045) };
@@ -1724,7 +1762,8 @@ fn paint(c: &mut Canvas<'_>, clip: &Region, text: &mut TextRenderer, th: &Theme,
                 );
             }
         }
-        Kind::Tab => {
+        Kind::Tab | Kind::Pill => {
+            let pill = cell.kind == Kind::Pill;
             let (bg, ink, bold) = if cell.active {
                 (th.p.accent.color(1.), th.ink.color(1.), true)
             } else if t.hot {
@@ -1732,13 +1771,22 @@ fn paint(c: &mut Canvas<'_>, clip: &Region, text: &mut TextRenderer, th: &Theme,
             } else {
                 (th.fg(0.045), th.fg(0.75), false)
             };
-            rounded(c, clip, x, y, w, h, 12. * s, bg);
+            rounded(
+                c,
+                clip,
+                x,
+                y,
+                w,
+                h,
+                if pill { h * 0.5 } else { 12. * s },
+                bg,
+            );
             label(
                 c,
                 clip,
                 text,
                 &cell.label,
-                12. * s,
+                if pill { 11.5 * s } else { 12. * s },
                 bold,
                 ink,
                 [x + 8. * s, y, w - 16. * s, h],
@@ -1747,53 +1795,106 @@ fn paint(c: &mut Canvas<'_>, clip: &Region, text: &mut TextRenderer, th: &Theme,
         }
         Kind::Cover => {
             let side = h.min(w);
-            let cx = x + (w - side) * 0.5;
+            let (cx, cy) = (x + (w - side) * 0.5, y + (h - side) * 0.5);
+            let radius = 12. * s;
+            let theme_icon = cell.image.as_ref().is_some_and(|k| k.starts_with("icon:"));
             match &t.image {
-                Some(image) => draw_image(c, clip, image, cx, y, side, 18. * s),
-                None => {
+                Some(image) if !theme_icon => draw_image(c, clip, image, cx, cy, side, radius),
+                image => {
                     boxed(
                         c,
                         clip,
-                        [cx, y, side, side],
-                        18. * s,
-                        th.ac(0.10),
-                        th.ac(0.30),
+                        [cx, cy, side, side],
+                        radius,
+                        th.ac(0.12),
+                        th.ac(0.28),
                     );
-                    glyph(
-                        c,
-                        clip,
-                        text,
-                        "\u{f075a}",
-                        54. * s,
-                        th.ac(0.7),
-                        [cx, y, side, side],
-                    );
+                    match image {
+                        Some(icon) => {
+                            let inner = side * 0.5;
+                            let o = (side - inner) * 0.5;
+                            draw_image(c, clip, icon, cx + o, cy + o, inner, 0.);
+                        }
+                        None => glyph(
+                            c,
+                            clip,
+                            text,
+                            "\u{f075a}",
+                            24. * s,
+                            th.ac(0.75),
+                            [cx, cy, side, side],
+                        ),
+                    }
                 }
             }
         }
         Kind::Track(artist) => {
+            // App badge at the right of the title line.
+            let badge = 18. * s;
+            let room = if t.image.is_some() {
+                badge + 10. * s
+            } else {
+                0.
+            };
+            let (title_y, line) = if artist.is_empty() {
+                (y + (h - 22. * s) * 0.5, 22. * s)
+            } else {
+                (y + 10. * s, 22. * s)
+            };
+            if let Some(icon) = &t.image {
+                let by = title_y + (line - badge) * 0.5;
+                draw_image(c, clip, icon, x + w - badge, by, badge, 0.);
+            }
             label(
                 c,
                 clip,
                 text,
                 &cell.label,
-                14. * s,
+                15.5 * s,
                 true,
                 fg,
-                [x, y + 4. * s, w, 22. * s],
-                Align::Center,
+                [x, title_y, w - room, line],
+                Align::Left,
+            );
+            if !artist.is_empty() {
+                label(
+                    c,
+                    clip,
+                    text,
+                    artist,
+                    12.5 * s,
+                    false,
+                    dim,
+                    [x, y + 34. * s, w, 18. * s],
+                    Align::Left,
+                );
+            }
+        }
+        Kind::Seek(total) => {
+            let line = [x + 2. * s, y, w - 4. * s, 14. * s];
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                11. * s,
+                false,
+                dim,
+                line,
+                Align::Left,
             );
             label(
                 c,
                 clip,
                 text,
-                artist,
+                total,
                 11. * s,
                 false,
                 dim,
-                [x, y + 26. * s, w, 18. * s],
-                Align::Center,
+                line,
+                Align::Right,
             );
+            slider(c, clip, th, cell.slider.unwrap_or(0.), x, y + h - 8. * s, w);
         }
     }
 }

@@ -116,33 +116,25 @@ pub fn rows(m: &Model, r: &mut Rows, mini: bool) {
                         .filter(|s| !s.is_empty())
                         .unwrap_or(name);
                     Cell::button(label, Action::View(name.into()))
-                        .kind(Kind::Tab)
+                        .kind(Kind::Pill)
                         .active(name == bus)
                 })
                 .collect(),
         );
     }
-    // Which app is playing: its icon, name and state.
-    let mut head = Cell::label(
-        p["identity"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Media player"),
-    )
-    .kind(Kind::Item {
-        icon: "\u{f075a}".into(),
-        sub: p["status"].as_str().unwrap_or("").into(),
-    });
-    head.image = player_icon(p);
-    r.push(vec![head]);
-    let mut cover = Cell::label("").kind(Kind::Cover);
+    // Compact card: square artwork beside the title, the artist and the
+    // icon of the app that plays it.
+    let icon = player_icon(p);
+    let mut cover = Cell::label("").kind(Kind::Cover).fixed(64.);
     cover.image = m
         .art
         .as_ref()
         .filter(|(key, _)| p["art_url"] == key.as_str())
-        .map(|(_, p)| p.clone());
-    r.push(vec![cover]);
-    r.push(vec![Cell::label(title).kind(Kind::Track(artist))]);
+        .map(|(_, p)| p.clone())
+        .or_else(|| icon.clone());
+    let mut track = Cell::label(title).kind(Kind::Track(artist));
+    track.image = icon;
+    r.push(vec![cover, track]);
     let length = p["length"].as_i64().unwrap_or(0);
     if length > 0 {
         let pos = m
@@ -153,41 +145,45 @@ pub fn rows(m: &Model, r: &mut Rows, mini: bool) {
             pos as f64 / length as f64,
             Slider::Seek(bus.into(), p["track"].as_str().unwrap_or("").into(), length),
         )
-        .kind(Kind::Volume {
-            sub: String::new(),
-            value: clock(length),
-        })]);
+        .kind(Kind::Seek(clock(length)))]);
     }
+    // Transport: five evenly spread controls, play/pause larger in the middle.
+    let wide = |c: Cell| Cell { width: None, ..c };
     let shuffle = p["shuffle"] == true;
     let loop_status = p["loop_status"].as_str().unwrap_or("None");
     r.push(vec![
-        Cell::icon(
-            "\u{f049d}",
-            Action::Media(bus.into(), "Shuffle", json!(!shuffle)),
-        )
-        .active(shuffle),
-        btn("\u{f04ae}", "previous", false),
-        btn(toggle, "play-pause", true),
-        btn("\u{f04ad}", "next", false),
-        Cell::icon(
-            if loop_status == "Track" {
-                "\u{f0458}"
-            } else {
-                "\u{f0456}"
-            },
-            Action::Media(
-                bus.into(),
-                "LoopStatus",
-                json!(match loop_status {
-                    "Playlist" => "Track",
-                    "Track" => "None",
-                    _ => "Playlist",
-                }),
-            ),
-        )
-        .active(loop_status != "None"),
+        wide(
+            Cell::icon(
+                "\u{f049d}",
+                Action::Media(bus.into(), "Shuffle", json!(!shuffle)),
+            )
+            .active(shuffle),
+        ),
+        wide(btn("\u{f04ae}", "previous", false)),
+        wide(btn(toggle, "play-pause", true)),
+        wide(btn("\u{f04ad}", "next", false)),
+        wide(
+            Cell::icon(
+                if loop_status == "Track" {
+                    "\u{f0458}"
+                } else {
+                    "\u{f0456}"
+                },
+                Action::Media(
+                    bus.into(),
+                    "LoopStatus",
+                    json!(match loop_status {
+                        "Playlist" => "Track",
+                        "Track" => "None",
+                        _ => "Playlist",
+                    }),
+                ),
+            )
+            .active(loop_status != "None"),
+        ),
     ]);
 }
+
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const IFACE: &str = "org.mpris.MediaPlayer2.Player";
 pub fn set(bus: &str, key: &str, value: &Value) -> Result<(), Box<dyn std::error::Error>> {
