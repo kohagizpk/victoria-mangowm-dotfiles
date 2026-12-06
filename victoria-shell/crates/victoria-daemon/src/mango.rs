@@ -1,8 +1,12 @@
-//! MangoWM state through exactly two streams: `mmsg watch all-monitors` and
-//! `mmsg watch all-clients`. One in-memory cache feeds the bar (tags,
-//! keyboard layout, focus), the layout OSD and the PiP/OAuth watcher; no
-//! `mmsg get` per window. If one stream ends both are restarted and the
-//! watcher takes a fresh initial snapshot.
+//! MangoWM state through exactly three streams: `mmsg watch all-monitors`,
+//! `mmsg watch all-tags` and `mmsg watch all-clients`. One in-memory cache
+//! feeds the bar (tags, keyboard layout, focus), the layout OSD and the
+//! PiP/OAuth watcher; no `mmsg get` per window. `all-monitors` does not emit
+//! when the view moves to an empty tag, so the per-output tag state comes from
+//! `all-tags` (as the Quickshell bar did). If one stream ends all are
+//! restarted and the watcher takes a fresh initial snapshot.
+
+use std::collections::HashMap;
 
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
@@ -81,7 +85,12 @@ pub struct Client {
 pub enum Payload {
     Monitors(Vec<Monitor>),
     Clients(Vec<Client>),
+    /// `all_tags`: (output name, its tags).
+    Tags(Vec<(String, Vec<Tag>)>),
 }
+
+/// The streams the daemon keeps open (order: geometry before clients).
+pub const WATCHES: [&str; 3] = ["all-monitors", "all-tags", "all-clients"];
 
 /// Parse one stream line; entries that do not parse are skipped, not fatal.
 pub fn parse_line(line: &[u8]) -> Option<Payload> {
@@ -91,6 +100,22 @@ pub fn parse_line(line: &[u8]) -> Option<Payload> {
         return Some(Payload::Monitors(
             list.iter()
                 .filter_map(|m| serde_json::from_value(m.clone()).ok())
+                .collect(),
+        ));
+    }
+    if let Some(Value::Array(list)) = obj.get("all_tags") {
+        return Some(Payload::Tags(
+            list.iter()
+                .filter_map(|m| {
+                    let name = m.get("monitor")?.as_str()?.to_owned();
+                    let tags = m
+                        .get("tags")?
+                        .as_array()?
+                        .iter()
+                        .filter_map(|t| serde_json::from_value(t.clone()).ok())
+                        .collect();
+                    Some((name, tags))
+                })
                 .collect(),
         ));
     }
@@ -108,6 +133,8 @@ pub fn parse_line(line: &[u8]) -> Option<Payload> {
 pub struct MangoCache {
     pub monitors: Vec<Monitor>,
     pub clients: Vec<Client>,
+    /// Live tag state per output name, from `watch all-tags`.
+    pub tags: HashMap<String, Vec<Tag>>,
     pub monitors_seen: bool,
     pub clients_seen: bool,
 }
@@ -115,6 +142,32 @@ pub struct MangoCache {
 impl MangoCache {
     pub fn monitor(&self, name: &str) -> Option<&Monitor> {
         self.monitors.iter().find(|m| m.name == name)
+    }
+
+    /// Tags of exactly this output: the `all-tags` stream first, then the
+    /// monitor snapshot. Never another output's tags.
+    pub fn tags_of(&self, output: &str) -> Option<&[Tag]> {
+        self.tags
+            .get(output)
+            .map(Vec::as_slice)
+            .or_else(|| self.monitor(output).map(|m| m.tags.as_slice()))
+    }
+
+    /// Apply an `all_tags` event; true if any output's tags changed.
+    pub fn apply_tags(&mut self, list: Vec<(String, Vec<Tag>)>) -> bool {
+        let mut changed = false;
+        for (name, tags) in list {
+            if let Some(m) = self.monitors.iter_mut().find(|m| m.name == name) {
+                if m.tags != tags {
+                    m.tags = tags.clone();
+                }
+            }
+            if self.tags.get(&name) != Some(&tags) {
+                self.tags.insert(name, tags);
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn active_monitor(&self) -> Option<&Monitor> {
@@ -197,7 +250,7 @@ pub struct Stream {
     token: Option<RegistrationToken>,
 }
 
-/// Both streams and their restart state.
+/// The streams and their restart state.
 #[derive(Default)]
 pub struct Streams {
     streams: Vec<Stream>,
@@ -231,12 +284,12 @@ fn spawn_watch(what: &str) -> io::Result<(u32, OwnedFd)> {
     Ok((child.id(), fd))
 }
 
-/// Start both streams (monitors first, so geometry is usually cached before
+/// Start the streams (monitors first, so geometry is usually cached before
 /// the first PiP).
 pub fn start(app: &mut App, handle: &LoopHandle<'static, App>) {
     stop(app, handle);
     app.popup.reset();
-    for what in ["all-monitors", "all-clients"] {
+    for what in WATCHES {
         match spawn_watch(what) {
             Ok((pid, fd)) => {
                 app.children.insert(pid, crate::ChildKind::Mmsg);
@@ -283,7 +336,7 @@ pub fn start(app: &mut App, handle: &LoopHandle<'static, App>) {
     }
 }
 
-/// Terminate both streams and drop their sources.
+/// Terminate all streams and drop their sources.
 pub fn stop(app: &mut App, handle: &LoopHandle<'static, App>) {
     for s in app.streams.streams.drain(..) {
         if let Some(t) = s.token {
@@ -296,7 +349,7 @@ pub fn stop(app: &mut App, handle: &LoopHandle<'static, App>) {
     }
 }
 
-/// One stream ended (mmsg restarted, compositor gone): restart both after 1 s.
+/// One stream ended (mmsg restarted, compositor gone): restart all after 1 s.
 pub fn schedule_restart(app: &mut App, handle: &LoopHandle<'static, App>) {
     if app.streams.restart.is_some() {
         return;
@@ -352,6 +405,36 @@ mod tests {
         assert!(c.iter().any(|x| x.appid == "helium"));
         assert!(parse_line(b"{\"other\":1}").is_none());
         assert!(parse_line(b"garbage").is_none());
+    }
+
+    #[test]
+    fn all_tags_per_output() {
+        let line = br#"{"all_tags":[{"monitor":"DP-3","tags":[{"index":1,"is_active":false,"is_urgent":false,"layout":"T","client_count":0},{"index":4,"is_active":true,"is_urgent":false,"layout":"T","client_count":0}]},{"monitor":"DP-1","tags":[{"index":2,"is_active":true,"is_urgent":false,"layout":"T","client_count":3}]}]}"#;
+        let Some(Payload::Tags(list)) = parse_line(line) else {
+            panic!("tags")
+        };
+        let mut cache = MangoCache {
+            monitors: vec![
+                Monitor {
+                    name: "DP-1".into(),
+                    active: true,
+                    ..Monitor::default()
+                },
+                Monitor {
+                    name: "DP-3".into(),
+                    ..Monitor::default()
+                },
+            ],
+            ..MangoCache::default()
+        };
+        assert!(cache.apply_tags(list.clone()));
+        assert!(!cache.apply_tags(list));
+        // DP-3 switched to the empty tag 4: its own state, not DP-1's.
+        let dp3 = cache.tags_of("DP-3").unwrap();
+        assert!(dp3.iter().any(|t| t.index == 4 && t.is_active));
+        let dp1 = cache.tags_of("DP-1").unwrap();
+        assert!(dp1.iter().any(|t| t.index == 2 && t.is_active));
+        assert!(cache.tags_of("HDMI-A-1").is_none());
     }
 
     #[test]

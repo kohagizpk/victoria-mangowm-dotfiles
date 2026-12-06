@@ -13,6 +13,7 @@ mod config;
 mod dbus;
 mod mango;
 mod media;
+mod nm;
 mod notify;
 mod osd;
 mod popup;
@@ -347,7 +348,13 @@ impl App {
         // Monotonic: a wall-clock jump never ages or rejuvenates a popup.
         let now = self.started.elapsed().as_secs_f64();
         let dispatches = match payload {
-            Payload::Monitors(list) => {
+            Payload::Monitors(mut list) => {
+                // all-tags is the live source for tags; keep it authoritative.
+                for m in &mut list {
+                    if let Some(t) = self.mango.tags.get(&m.name) {
+                        m.tags.clone_from(t);
+                    }
+                }
                 let d = self.popup.update_monitors(&list);
                 self.mango.monitors_seen = true;
                 if self.mango.monitors != list {
@@ -357,6 +364,14 @@ impl App {
                     self.bar_changed();
                 }
                 d
+            }
+            Payload::Tags(list) => {
+                if self.mango.apply_tags(list) {
+                    let v = serde_json::to_value(&self.mango.monitors).unwrap_or(Value::Null);
+                    self.publish(Topic::Monitors, v);
+                    self.bar_changed();
+                }
+                Vec::new()
             }
             Payload::Clients(list) => {
                 let d = self.popup.process_snapshot(&list, now);
@@ -510,6 +525,13 @@ fn on_dbus(app: &mut App, ev: DbusEvent) {
         }
         DbusEvent::Session(session::SessionEvent::LockRequested) => {
             let _ = session::lock(app);
+        }
+        DbusEvent::NetName(iface, found) => {
+            let d = &mut app.collectors.data;
+            if d.net.primary().map(|(n, _)| n) == Some(iface) && d.net_name != found {
+                d.net_name = found;
+                app.bar_changed();
+            }
         }
         DbusEvent::Reply(r, result) => app.reply_to(r, result),
     }

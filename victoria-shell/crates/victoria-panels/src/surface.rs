@@ -1,4 +1,4 @@
-use super::{Action, Cell, Model, Options, Result, Slider, Update};
+use super::{Action, Cell, Kind, Model, Options, Result, Slider, Update};
 use sctk::reexports::client::{Dispatch, Proxy};
 use sctk::reexports::protocols::wp::presentation_time::client::{
     wp_presentation::{self, WpPresentation},
@@ -54,39 +54,12 @@ use victoria_common::{
 };
 use victoria_ui::{
     input::{Button, ScrollAccumulator},
+    palette::{Palette, Rgb},
     shm::{Canvas, RenderOutcome, ShmCanvas},
     surface::{ScaleGlobals, ScaleHandler, SurfaceScale},
     text::TextRenderer,
 };
 
-#[derive(Clone, PartialEq)]
-enum Style {
-    Title,
-    Query,
-    Body,
-    Footer,
-}
-#[derive(Clone)]
-struct Tile {
-    rect: RectF,
-    cell: Cell,
-    style: Style,
-    selected: bool,
-    image: Option<Arc<Pixmap>>,
-}
-impl Tile {
-    fn same(&self, b: &Self) -> bool {
-        self.rect == b.rect
-            && self.cell == b.cell
-            && self.style == b.style
-            && self.selected == b.selected
-            && match (&self.image, &b.image) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            }
-    }
-}
 struct Window {
     layer: LayerSurface,
     scale: SurfaceScale,
@@ -112,13 +85,22 @@ struct State {
     first: bool,
     started: bool,
     dirty: bool,
-    scroll: usize,
+    /// Smooth scroll: current and target offsets (logical px).
+    scroll: f64,
+    target: f64,
+    max_scroll: f64,
+    drawn_scroll: Option<f64>,
+    /// Content-space (y, height) of every row of the last layout.
+    spans: Vec<(f64, f64)>,
     selected: (usize, usize),
+    /// The keyboard moved the selection: show it as a focus highlight.
+    key_nav: bool,
+    hover: Option<(usize, usize)>,
+    close_hot: bool,
+    theme: Theme,
     wheel: ScrollAccumulator,
     drag: Option<(Slider, RectF, Instant, f64)>,
     qh: QueueHandle<Self>,
-    rows: usize,
-    visible: usize,
     trace: Option<PathBuf>,
     presentation: Option<WpPresentation>,
     clock_id: Option<u32>,
@@ -152,19 +134,25 @@ pub(super) fn run(opts: Options, m: Model, rx: Channel<Update>) -> Result<()> {
     let layers = LayerShell::bind(&globals, &qh)?;
     let scales = ScaleGlobals::bind(&globals, &qh);
     let (width, height) = match opts.kind {
-        PanelKind::Control => (460, 724),
-        PanelKind::Calendar => (360, 402),
-        PanelKind::Mixer => (440, 490),
-        PanelKind::Media => (416, 496),
-        PanelKind::Tray => (352, 396),
-        _ => (504, 460),
+        PanelKind::Control => (420, 880),
+        PanelKind::Calendar => (340, 410),
+        PanelKind::Mixer => (420, 560),
+        PanelKind::Media => (360, 520),
+        PanelKind::Tray => (320, 420),
+        _ => (520, 480),
     };
-    let file = PathBuf::from("/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf");
-    let text = if file.is_file() {
-        TextRenderer::with_files(&[file])
+    let dir = PathBuf::from("/usr/share/fonts/TTF");
+    let files: Vec<PathBuf> = ["Regular", "Bold"]
+        .iter()
+        .map(|s| dir.join(format!("JetBrainsMonoNerdFont-{s}.ttf")))
+        .filter(|f| f.is_file())
+        .collect();
+    let text = if files.len() == 2 {
+        TextRenderer::with_files(&files)
     } else {
         TextRenderer::new()
     };
+    let theme = Theme::new(m.palette.clone());
     let mut app = State {
         m,
         registry: RegistryState::new(&globals),
@@ -183,17 +171,25 @@ pub(super) fn run(opts: Options, m: Model, rx: Channel<Update>) -> Result<()> {
         first: true,
         started: false,
         dirty: true,
-        scroll: 0,
+        scroll: 0.,
+        target: 0.,
+        max_scroll: 0.,
+        drawn_scroll: None,
+        spans: vec![],
         selected: (0, 0),
+        key_nav: false,
+        hover: None,
+        close_hot: false,
+        theme,
         wheel: Default::default(),
         drag: None,
         qh: qh.clone(),
-        rows: 0,
-        visible: 0,
         clock_id: None,
         presentation: globals.bind(&qh, 1..=1, ()).ok(),
         trace: std::env::var_os("VICTORIA_PANEL_TRACE").map(PathBuf::from),
     };
+    // Search panels act on the first result: show it as selected.
+    app.key_nav = app.m.search();
     queue.roundtrip(&mut app)?;
     let output = match opts.output.as_ref() {
         Some(name) => app
@@ -286,34 +282,140 @@ pub(super) fn run(opts: Options, m: Model, rx: Channel<Update>) -> Result<()> {
     }
     Ok(())
 }
+/// Logical side padding of every popup.
+const PAD: f64 = 18.;
+/// Wheel step of the smooth scroll (logical px).
+const WHEEL: f64 = 52.;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Style {
+    Title,
+    Close,
+    Query,
+    Body,
+    Card,
+    Footer,
+    Scrollbar,
+}
+#[derive(Clone)]
+struct Tile {
+    rect: RectF,
+    cell: Cell,
+    style: Style,
+    hot: bool,
+    image: Option<Arc<Pixmap>>,
+    at: Option<(usize, usize)>,
+}
+impl Tile {
+    fn same(&self, b: &Self) -> bool {
+        self.rect == b.rect
+            && self.cell == b.cell
+            && self.style == b.style
+            && self.hot == b.hot
+            && match (&self.image, &b.image) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+/// Opaque colours of the design system, all composited over `palette.bg`
+/// (the popup surface is opaque, so translucency is resolved once).
+struct Theme {
+    p: Palette,
+    ink: Rgb,
+}
+impl Theme {
+    fn new(p: Palette) -> Self {
+        let ink = p.on_accent();
+        Self { p, ink }
+    }
+    fn fg(&self, a: f32) -> Color {
+        self.p.fg.over(self.p.bg, a).color(1.)
+    }
+    fn ac(&self, a: f32) -> Color {
+        self.p.accent.over(self.p.bg, a).color(1.)
+    }
+    fn bg(&self) -> Color {
+        self.p.bg.color(1.)
+    }
+}
+fn cell_height(c: &Cell) -> f64 {
+    match &c.kind {
+        Kind::Plain if c.image.is_some() => 46.,
+        Kind::Plain if c.action == Action::None => 22.,
+        Kind::Plain => 38.,
+        Kind::Text => 22.,
+        Kind::Section if c.label.is_empty() => 9.,
+        Kind::Section => 18.,
+        Kind::Header(_) => 48.,
+        Kind::Icon => 32.,
+        Kind::Tile { .. } => 54.,
+        Kind::Badge(_) | Kind::Volume { .. } => 48.,
+        Kind::Chip(_) => 30.,
+        Kind::Square(_) => 64.,
+        Kind::Media(_) | Kind::Play(_) => 58.,
+        Kind::Note(_) => 50.,
+        Kind::Day(true) => 22.,
+        Kind::Day(false) => 36.,
+        Kind::Month => 36.,
+        Kind::Item { .. } => 44.,
+        Kind::Tab => 34.,
+        Kind::Cover => 232.,
+        Kind::Track(_) => 48.,
+    }
+}
+fn is_section(row: &[Cell]) -> bool {
+    row.first().is_some_and(|c| c.kind == Kind::Section)
+}
+fn cell_gap(row: &[Cell]) -> f64 {
+    if row.iter().any(|c| matches!(c.kind, Kind::Day(_))) {
+        4.
+    } else {
+        8.
+    }
+}
+fn row_gap(row: &[Cell]) -> f64 {
+    if is_section(row) {
+        6.
+    } else if row
+        .iter()
+        .any(|c| matches!(c.kind, Kind::Day(_) | Kind::Item { .. }))
+    {
+        4.
+    } else {
+        8.
+    }
+}
 impl State {
+    fn viewport(&self) -> (f64, f64) {
+        let top = if self.m.search() { 102. } else { 50. };
+        let bottom = self.height as f64 - if self.m.error.is_empty() { 14. } else { 36. };
+        (top, bottom.max(top + 1.))
+    }
     fn layout(&mut self) -> Vec<Tile> {
         let rows = self.m.rows();
-        self.rows = rows.len();
         let width = self.width as f64;
         let height = self.height as f64;
         let mut tiles = vec![];
-        let mut add = |rect: RectF, cell: Cell, style, selected| {
-            let image = cell
-                .image
-                .as_ref()
-                .and_then(|k| self.m.images.get(k))
-                .cloned();
-            tiles.push(Tile {
-                rect,
-                cell,
-                style,
-                selected,
-                image,
-            });
-        };
-        add(
-            RectF::new(16., 12., width - 32., 36.),
-            Cell::label(self.m.title()),
-            Style::Title,
-            false,
-        );
-        let mut y = 58.;
+        let image_of =
+            |m: &Model, cell: &Cell| cell.image.as_ref().and_then(|k| m.images.get(k)).cloned();
+        tiles.push(Tile {
+            rect: RectF::new(PAD, 14., width - 2. * PAD - 30., 24.),
+            cell: Cell::label(self.m.title()),
+            style: Style::Title,
+            hot: false,
+            image: None,
+            at: None,
+        });
+        tiles.push(Tile {
+            rect: RectF::new(width - PAD - 24., 14., 24., 24.),
+            cell: Cell::icon("\u{f0156}", Action::Close),
+            style: Style::Close,
+            hot: self.close_hot,
+            image: None,
+            at: None,
+        });
         if self.m.search() {
             let label = if self.m.query.is_empty() {
                 if self.m.kind == PanelKind::Launcher {
@@ -324,36 +426,75 @@ impl State {
             } else {
                 &self.m.query
             };
-            add(
-                RectF::new(16., 54., width - 32., 34.),
-                Cell::label(label),
-                Style::Query,
-                false,
-            );
-            y = 98.;
+            let mut c = Cell::label(label);
+            c.active = !self.m.query.is_empty();
+            tiles.push(Tile {
+                rect: RectF::new(PAD, 50., width - 2. * PAD, 40.),
+                cell: c,
+                style: Style::Query,
+                hot: false,
+                image: None,
+                at: None,
+            });
         }
-        self.scroll = self.scroll.min(rows.len().saturating_sub(1));
-        self.visible = 0;
-        let mut clip_ids = vec![];
-        for (idx, row) in rows.iter().enumerate().skip(self.scroll) {
-            let h = if row.iter().any(|c| c.cover) {
-                116.
-            } else {
-                32.
-            };
-            if y + h > height - 30. {
-                break;
+        let (top, bottom) = self.viewport();
+        let inner = width - 2. * PAD;
+        // Vertical positions of every row in content coordinates.
+        let mut spans = Vec::with_capacity(rows.len());
+        let mut y = 0.;
+        for (i, row) in rows.iter().enumerate() {
+            if i > 0 && is_section(row) && !row[0].label.is_empty() {
+                y += 8.;
             }
-            self.visible += 1;
-            let total = row
+            let h = row.iter().map(cell_height).fold(0., f64::max);
+            spans.push((y, h));
+            y += h + row_gap(row);
+        }
+        let content = (y - 8.).max(0.);
+        let max_scroll = (content - (bottom - top)).max(0.);
+        self.target = self.target.clamp(0., max_scroll);
+        self.scroll = self.scroll.clamp(0., max_scroll);
+        self.max_scroll = max_scroll;
+        let mut clip_ids = vec![];
+        for (i, row) in rows.iter().enumerate() {
+            let (ry, rh) = spans[i];
+            let ry = top + ry - self.scroll;
+            if ry + rh < top || ry > bottom {
+                continue;
+            }
+            let gap = cell_gap(row);
+            let fixed: f64 = row.iter().filter_map(|c| c.width).sum();
+            let gaps = gap * row.len().saturating_sub(1) as f64;
+            let weight: f64 = row
                 .iter()
-                .map(|c| if c.wide { 2 } else { 1 })
-                .sum::<usize>()
-                .max(1) as f64;
-            let unit = (width - 32. - 6. * row.len().saturating_sub(1) as f64) / total;
-            let mut x = 16.;
+                .filter(|c| c.width.is_none())
+                .map(|c| if c.wide { 2. } else { 1. })
+                .sum();
+            let unit = if weight > 0. {
+                ((inner - fixed - gaps) / weight).max(0.)
+            } else {
+                0.
+            };
+            let used = fixed + gaps + unit * weight;
+            let centered = weight == 0.
+                && !row
+                    .iter()
+                    .any(|c| matches!(c.kind, Kind::Square(_) | Kind::Chip(_)));
+            let mut x = PAD + if centered { (inner - used) / 2. } else { 0. };
+            if matches!(row.first().map(|c| &c.kind), Some(Kind::Media(_))) {
+                tiles.push(Tile {
+                    rect: RectF::new(PAD, ry, inner, rh),
+                    cell: Cell::label(""),
+                    style: Style::Card,
+                    hot: false,
+                    image: None,
+                    at: None,
+                });
+            }
             for (col, cell) in row.iter().enumerate() {
-                let w = if cell.wide { 2. * unit } else { unit };
+                let w = cell
+                    .width
+                    .unwrap_or(if cell.wide { 2. * unit } else { unit });
                 let mut cell = cell.clone();
                 if let Some((slider, _, _, v)) = &self.drag {
                     if cell.action == Action::Adjust(slider.clone()) {
@@ -363,34 +504,44 @@ impl State {
                 if let Action::Copy(id) = cell.action {
                     clip_ids.push(id);
                 }
-                add(
-                    RectF::new(x, y, w, h),
+                let hot = cell.action != Action::None
+                    && (self.hover == Some((i, col))
+                        || (self.key_nav && self.selected == (i, col)));
+                tiles.push(Tile {
+                    rect: RectF::new(x, ry, w, rh),
+                    image: image_of(&self.m, &cell),
                     cell,
-                    Style::Body,
-                    self.selected == (idx, col),
-                );
-                x += w + 6.;
+                    style: Style::Body,
+                    hot,
+                    at: Some((i, col)),
+                });
+                x += w + gap;
             }
-            y += h + 5.;
         }
-        let footer = if !self.m.error.is_empty() {
-            self.m.error.clone()
-        } else if self.visible < rows.len() {
-            format!(
-                "{}–{} / {}",
-                self.scroll + 1,
-                self.scroll + self.visible,
-                rows.len()
-            )
-        } else {
-            String::new()
-        };
-        add(
-            RectF::new(16., height - 26., width - 32., 18.),
-            Cell::label(footer),
-            Style::Footer,
-            false,
-        );
+        self.spans = spans;
+        if !self.m.error.is_empty() {
+            tiles.push(Tile {
+                rect: RectF::new(PAD, height - 30., inner, 18.),
+                cell: Cell::label(self.m.error.clone()),
+                style: Style::Footer,
+                hot: false,
+                image: None,
+                at: None,
+            });
+        }
+        if max_scroll > 0. {
+            let view = bottom - top;
+            let thumb = (view * view / content).clamp(28., view);
+            let ty = top + (view - thumb) * (self.scroll / max_scroll);
+            tiles.push(Tile {
+                rect: RectF::new(width - 8., ty, 3., thumb),
+                cell: Cell::label(""),
+                style: Style::Scrollbar,
+                hot: false,
+                image: None,
+                at: None,
+            });
+        }
         self.m.visible_thumbs(&clip_ids);
         tiles
     }
@@ -403,7 +554,15 @@ impl State {
             return;
         }
         self.dirty = false;
+        // Ease towards the scroll target, one step per frame.
+        let delta = self.target - self.scroll;
+        self.scroll = if delta.abs() < 0.5 {
+            self.target
+        } else {
+            self.scroll + delta * 0.35
+        };
         let tiles = self.layout();
+        let (top, bottom) = self.viewport();
         let win = self.window.as_mut().unwrap();
         let (w, h) = win.scale.buffer_size(self.width, self.height);
         let sc = win.scale.factor();
@@ -416,37 +575,55 @@ impl State {
             return;
         };
         canvas.resize(w, h);
-        let mut damage = Region::new();
-        for i in 0..tiles.len().max(self.tiles.len()) {
-            let a = self.tiles.get(i);
-            let b = tiles.get(i);
-            if a.zip(b).is_some_and(|(a, b)| a.same(b)) {
-                continue;
+        if self.drawn_scroll != Some(self.scroll) || self.tiles.len() != tiles.len() {
+            canvas.damage_all();
+        } else {
+            let mut damage = Region::new();
+            for (a, b) in self.tiles.iter().zip(&tiles) {
+                if !a.same(b) {
+                    for t in [a, b] {
+                        damage.add(t.rect.inflate(2.).to_physical(scale));
+                    }
+                }
             }
-            for t in [a, b].into_iter().flatten() {
-                damage.add(t.rect.inflate(1.).to_physical(scale));
-            }
+            canvas.damage(&damage);
         }
-        canvas.damage(&damage);
+        self.drawn_scroll = Some(self.scroll);
         self.tiles = tiles;
+        let view = RectF::new(0., top, self.width as f64, bottom - top).to_physical(scale);
+        let theme = &self.theme;
         let surf = win.layer.wl_surface();
         win.scale.apply(surf, self.width, self.height);
         if let RenderOutcome::Attached(_) = canvas.render(surf, sc, |c| {
             c.clear(Color::TRANSPARENT);
             let (pw, ph) = (w as f32, h as f32);
-            rounded(c, 0., 0., pw, ph, 14. * sc, rgb(102, 86, 99));
+            let all = c.region.clone();
+            // Frame: 1 px accent @ 50 % border, radius 20, opaque Wallust bg.
+            rounded(c, &all, 0., 0., pw, ph, 20. * sc, theme.ac(0.5));
             rounded(
                 c,
+                &all,
                 sc,
                 sc,
                 pw - 2. * sc,
                 ph - 2. * sc,
-                13. * sc,
-                rgb(27, 24, 30),
+                19. * sc,
+                theme.bg(),
             );
+            let mut clipped = Region::new();
+            for r in all.rects() {
+                if let Some(i) = r.intersect(&view) {
+                    clipped.add(i);
+                }
+            }
             for t in &self.tiles {
-                if c.needs(&t.rect.to_physical(scale)) {
-                    paint(c, &mut self.text, t);
+                let clip = if matches!(t.style, Style::Body | Style::Card) {
+                    &clipped
+                } else {
+                    &all
+                };
+                if clip.intersects(&t.rect.inflate(1.).to_physical(scale)) {
+                    paint(c, clip, &mut self.text, theme, t);
                 }
             }
         }) {
@@ -463,6 +640,9 @@ impl State {
                 stamp(&self.trace, "commit");
             }
         }
+        if (self.target - self.scroll).abs() >= 0.5 {
+            self.dirty = true;
+        }
     }
     fn action(&mut self, a: Action) {
         if let Err(e) = self.m.act(a) {
@@ -470,11 +650,25 @@ impl State {
         }
         self.dirty = true;
     }
+    /// Scroll so that row `i` is fully visible.
+    fn reveal(&mut self, i: usize) {
+        let Some(&(y, h)) = self.spans.get(i) else {
+            return;
+        };
+        let (top, bottom) = self.viewport();
+        let view = bottom - top;
+        if y < self.target {
+            self.target = (y - 8.).max(0.);
+        } else if y + h > self.target + view {
+            self.target = (y + h - view + 8.).min(self.max_scroll);
+        }
+    }
     fn move_selection(&mut self, by: isize) {
         let rows = self.m.rows();
         if rows.is_empty() {
             return;
         }
+        self.key_nav = true;
         self.selected.0 = self
             .selected
             .0
@@ -484,21 +678,14 @@ impl State {
             .selected
             .1
             .min(rows[self.selected.0].len().saturating_sub(1));
-        if self.selected.0 < self.scroll {
-            self.scroll = self.selected.0;
-        } else if self.selected.0 >= self.scroll + self.visible {
-            self.scroll = self
-                .selected
-                .0
-                .saturating_sub(self.visible.saturating_sub(1));
-        }
+        self.reveal(self.selected.0);
         self.dirty = true;
     }
     fn slide(&mut self, x: f64, release: bool) {
         let Some((slider, rect, last, value)) = &mut self.drag else {
             return;
         };
-        let f = ((x - rect.x - 8.) / (rect.w - 16.).max(1.)).clamp(0., 1.);
+        let f = ((x - rect.x - 7.) / (rect.w - 14.).max(1.)).clamp(0., 1.);
         *value = f;
         if release || last.elapsed() >= Duration::from_millis(16) {
             *last = Instant::now();
@@ -511,13 +698,32 @@ impl State {
         }
         self.dirty = true;
     }
+    /// The tile under the pointer (body tiles only inside the viewport).
+    fn tile_at(&self, x: f64, y: f64) -> Option<Tile> {
+        let (top, bottom) = self.viewport();
+        self.tiles
+            .iter()
+            .rev()
+            .filter(|t| !matches!(t.style, Style::Card | Style::Scrollbar))
+            .find(|t| {
+                t.rect.contains(x, y) && (t.style != Style::Body || (y >= top && y <= bottom))
+            })
+            .cloned()
+    }
 }
-fn rgb(r: u8, g: u8, b: u8) -> Color {
-    Color::from_rgba8(r, g, b, 255)
-}
-// Opaque popup surfaces have only solid rounded cards. Fill the interior
-// by scanline and blend the two antialiased edge pixels, clipped to damage.
-fn rounded(c: &mut Canvas<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, color: Color) {
+// Opaque popup surfaces have only solid rounded shapes. Fill the interior
+// by scanline and blend the two antialiased edge pixels, clipped to `clip`.
+#[allow(clippy::too_many_arguments)]
+fn rounded(
+    c: &mut Canvas<'_>,
+    clip: &Region,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: f32,
+    color: Color,
+) {
     if w <= 0. || h <= 0. {
         return;
     }
@@ -530,8 +736,12 @@ fn rounded(c: &mut Canvas<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, color: Co
         (y + h).ceil() as i32 - y.floor() as i32,
     );
     let r = r.min(w * 0.5).min(h * 0.5);
-    for clip in c.region.rects() {
-        let Some(area) = clip.intersect(&bounds) else {
+    let height = c.height() as i32;
+    for area in clip.rects() {
+        let Some(area) = area
+            .intersect(&bounds)
+            .and_then(|a| a.clamp_to(stride as i32, height))
+        else {
             continue;
         };
         for j in area.y..area.bottom() {
@@ -546,145 +756,971 @@ fn rounded(c: &mut Canvas<'_>, x: f32, y: f32, w: f32, h: f32, r: f32, color: Co
                 0.
             };
             let (left, right) = (x + inset, x + w - inset);
+            // Vertical coverage of the first/last scanline of the shape.
+            let vcov = ((y + h).min(j as f32 + 1.) - y.max(j as f32)).clamp(0., 1.);
             let row = &mut c.pixmap.pixels_mut()[j as usize * stride..][..stride];
+            let blend_at = |row: &mut [tiny_skia::PremultipliedColorU8], i: i32, alpha: f32| {
+                if i >= area.x && i < area.right() && alpha > 0. {
+                    let old = row[i as usize];
+                    let mix =
+                        |a: u8, b: u8| (a as f32 * alpha + b as f32 * (1. - alpha)).round() as u8;
+                    row[i as usize] = tiny_skia::PremultipliedColorU8::from_rgba(
+                        mix(px.red(), old.red()),
+                        mix(px.green(), old.green()),
+                        mix(px.blue(), old.blue()),
+                        mix(px.alpha(), old.alpha()),
+                    )
+                    .unwrap_or(old);
+                }
+            };
             let (a, b) = (
                 (left.ceil() as i32).max(area.x),
                 (right.floor() as i32).min(area.right()),
             );
-            if a < b {
-                row[a as usize..b as usize].fill(px);
+            if vcov >= 0.999 {
+                if a < b {
+                    row[a as usize..b as usize].fill(px);
+                }
+            } else {
+                for i in a..b {
+                    blend_at(row, i, vcov);
+                }
             }
-            for (i, alpha) in [
-                (left.floor() as i32, left.ceil() - left),
-                (right.floor() as i32, right - right.floor()),
-            ] {
-                if i >= area.x && i < area.right() && alpha > 0. {
-                    let old = row[i as usize];
-                    let blend =
-                        |a: u8, b: u8| (a as f32 * alpha + b as f32 * (1. - alpha)).round() as u8;
-                    row[i as usize] = tiny_skia::PremultipliedColorU8::from_rgba(
-                        blend(px.red(), old.red()),
-                        blend(px.green(), old.green()),
-                        blend(px.blue(), old.blue()),
-                        blend(255, old.alpha()),
-                    )
-                    .unwrap();
+            if left.floor() as i32 == right.floor() as i32 {
+                blend_at(row, left.floor() as i32, (right - left) * vcov);
+            } else {
+                blend_at(row, left.floor() as i32, (left.ceil() - left) * vcov);
+                blend_at(row, right.floor() as i32, (right - right.floor()) * vcov);
+            }
+        }
+    }
+}
+/// Rounded box with a 1 px (logical) border.
+#[allow(clippy::too_many_arguments)]
+fn boxed(c: &mut Canvas<'_>, clip: &Region, r: [f32; 4], radius: f32, fill: Color, border: Color) {
+    let s = c.scale;
+    rounded(c, clip, r[0], r[1], r[2], r[3], radius, border);
+    rounded(
+        c,
+        clip,
+        r[0] + s,
+        r[1] + s,
+        r[2] - 2. * s,
+        r[3] - 2. * s,
+        (radius - s).max(0.),
+        fill,
+    );
+}
+enum Align {
+    Left,
+    Center,
+    Right,
+}
+/// One line of text elided to `w`, vertically centred in `h` (physical).
+#[allow(clippy::too_many_arguments)]
+fn label(
+    c: &mut Canvas<'_>,
+    clip: &Region,
+    text: &mut TextRenderer,
+    s: &str,
+    px: f32,
+    bold: bool,
+    color: Color,
+    r: [f32; 4],
+    align: Align,
+) -> f32 {
+    let line: String = s.lines().next().unwrap_or("").chars().take(512).collect();
+    let content = elide(&line, r[2].max(1.) as f64, |t| {
+        text.measure(t, px, bold) as f64
+    });
+    let shaped = text.shape(&content, px, bold);
+    let x = match align {
+        Align::Left => r[0],
+        Align::Center => r[0] + (r[2] - shaped.width) * 0.5,
+        Align::Right => r[0] + r[2] - shaped.width,
+    };
+    let y = r[1] + (r[3] - shaped.height) * 0.5;
+    text.draw(&mut c.pixmap, clip, &shaped, x.round(), y.round(), color);
+    shaped.width
+}
+/// Uppercase text with letter spacing (section and window titles).
+#[allow(clippy::too_many_arguments)]
+fn spaced(
+    c: &mut Canvas<'_>,
+    clip: &Region,
+    text: &mut TextRenderer,
+    s: &str,
+    px: f32,
+    color: Color,
+    x: f32,
+    y: f32,
+    h: f32,
+) {
+    let mut x = x;
+    let track = px * 0.28;
+    for ch in s.to_uppercase().chars() {
+        let shaped = text.shape(&ch.to_string(), px, false);
+        let ty = y + (h - shaped.height) * 0.5;
+        text.draw(&mut c.pixmap, clip, &shaped, x.round(), ty.round(), color);
+        x += shaped.width + track;
+    }
+}
+/// Icon glyph centred in a box.
+fn glyph(
+    c: &mut Canvas<'_>,
+    clip: &Region,
+    text: &mut TextRenderer,
+    g: &str,
+    px: f32,
+    color: Color,
+    r: [f32; 4],
+) {
+    if g.is_empty() {
+        return;
+    }
+    let shaped = text.shape(g, px, false);
+    let x = r[0] + (r[2] - shaped.width) * 0.5;
+    let y = r[1] + (r[3] - shaped.height) * 0.5;
+    text.draw(&mut c.pixmap, clip, &shaped, x.round(), y.round(), color);
+}
+/// Square badge with an icon (tiles, list items, volume rows).
+#[allow(clippy::too_many_arguments)]
+fn badge(
+    c: &mut Canvas<'_>,
+    clip: &Region,
+    text: &mut TextRenderer,
+    th: &Theme,
+    icon: &str,
+    on: bool,
+    x: f32,
+    y: f32,
+    side: f32,
+) {
+    let s = c.scale;
+    let (bg, fg) = if on {
+        (th.p.accent.color(1.), th.ink.color(1.))
+    } else {
+        (th.fg(0.08), th.p.fg.color(1.))
+    };
+    rounded(c, clip, x, y, side, side, 10. * s, bg);
+    glyph(c, clip, text, icon, 14. * s, fg, [x, y, side, side]);
+}
+/// Thin slider: 6 px track, accent fill and a 14 px round thumb.
+fn slider(c: &mut Canvas<'_>, clip: &Region, th: &Theme, f: f64, x: f32, y: f32, w: f32) {
+    let s = c.scale;
+    let inset = 7. * s;
+    let track = (w - 2. * inset).max(1.);
+    rounded(
+        c,
+        clip,
+        x + inset,
+        y - 3. * s,
+        track,
+        6. * s,
+        3. * s,
+        th.fg(0.12),
+    );
+    let filled = track * f.clamp(0., 1.) as f32;
+    rounded(
+        c,
+        clip,
+        x + inset,
+        y - 3. * s,
+        filled.max(6. * s),
+        6. * s,
+        3. * s,
+        th.p.accent.color(1.),
+    );
+    let cx = x + inset + filled;
+    rounded(
+        c,
+        clip,
+        cx - 7. * s,
+        y - 7. * s,
+        14. * s,
+        14. * s,
+        7. * s,
+        th.p.accent.color(1.),
+    );
+}
+fn paint(c: &mut Canvas<'_>, clip: &Region, text: &mut TextRenderer, th: &Theme, t: &Tile) {
+    let s = c.scale;
+    let (x, y, w, h) = (
+        t.rect.x as f32 * s,
+        t.rect.y as f32 * s,
+        t.rect.w as f32 * s,
+        t.rect.h as f32 * s,
+    );
+    let r = [x, y, w, h];
+    let fg = th.p.fg.color(1.);
+    let dim = th.fg(0.55);
+    match t.style {
+        Style::Title => {
+            rounded(
+                c,
+                clip,
+                x,
+                y + h * 0.5 - 3. * s,
+                6. * s,
+                6. * s,
+                3. * s,
+                th.p.accent.color(1.),
+            );
+            spaced(
+                c,
+                clip,
+                text,
+                &t.cell.label,
+                10.5 * s,
+                th.fg(0.6),
+                x + 14. * s,
+                y,
+                h,
+            );
+            return;
+        }
+        Style::Close => {
+            if t.hot {
+                rounded(c, clip, x, y, w, h, 8. * s, th.fg(0.1));
+            }
+            glyph(c, clip, text, &t.cell.label, 13. * s, th.fg(0.7), r);
+            return;
+        }
+        Style::Query => {
+            boxed(c, clip, r, 12. * s, th.fg(0.06), th.ac(0.35));
+            glyph(
+                c,
+                clip,
+                text,
+                "\u{f0349}",
+                14. * s,
+                th.ac(0.9),
+                [x + 4. * s, y, 32. * s, h],
+            );
+            let color = if t.cell.active { fg } else { th.fg(0.45) };
+            label(
+                c,
+                clip,
+                text,
+                &t.cell.label,
+                13. * s,
+                false,
+                color,
+                [x + 38. * s, y, w - 48. * s, h],
+                Align::Left,
+            );
+            return;
+        }
+        Style::Footer => {
+            label(
+                c,
+                clip,
+                text,
+                &t.cell.label,
+                11. * s,
+                false,
+                th.p.urgent.color(1.),
+                r,
+                Align::Left,
+            );
+            return;
+        }
+        Style::Scrollbar => {
+            rounded(c, clip, x, y, w, h, 1.5 * s, th.fg(0.22));
+            return;
+        }
+        Style::Card => {
+            boxed(c, clip, r, 14. * s, th.ac(0.10), th.ac(0.30));
+            return;
+        }
+        Style::Body => {}
+    }
+    let cell = &t.cell;
+    let button = cell.action != Action::None;
+    match &cell.kind {
+        Kind::Plain | Kind::Text if !button => {
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                11.5 * s,
+                false,
+                dim,
+                [x + 2. * s, y, w - 4. * s, h],
+                Align::Left,
+            );
+        }
+        Kind::Plain | Kind::Text => {
+            let (bg, border) = if cell.active {
+                (th.ac(0.22), th.ac(0.55))
+            } else if t.hot {
+                (th.fg(0.09), th.fg(0.12))
+            } else {
+                (th.fg(0.045), th.fg(0.08))
+            };
+            boxed(c, clip, r, 12. * s, bg, border);
+            let mut left = 14. * s;
+            if let Some(image) = &t.image {
+                let side = h - 12. * s;
+                draw_image(c, clip, image, x + 6. * s, y + 6. * s, side, 8. * s);
+                left = side + 16. * s;
+            }
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                12.5 * s,
+                false,
+                fg,
+                [x + left, y, w - left - 12. * s, h],
+                Align::Left,
+            );
+        }
+        Kind::Section => {
+            if cell.label.is_empty() {
+                rounded(
+                    c,
+                    clip,
+                    x + 6. * s,
+                    y + h * 0.5,
+                    w - 12. * s,
+                    s.max(1.),
+                    0.,
+                    th.fg(0.1),
+                );
+            } else {
+                spaced(
+                    c,
+                    clip,
+                    text,
+                    &cell.label,
+                    9.5 * s,
+                    th.fg(0.45),
+                    x + 2. * s,
+                    y,
+                    h,
+                );
+            }
+        }
+        Kind::Header(sub) => {
+            let side = 40. * s;
+            let ay = y + (h - side) * 0.5;
+            match &t.image {
+                Some(image) => draw_image(c, clip, image, x, ay, side, side * 0.5),
+                None => {
+                    rounded(
+                        c,
+                        clip,
+                        x,
+                        ay,
+                        side,
+                        side,
+                        side * 0.5,
+                        th.p.accent.color(1.),
+                    );
+                    let initial: String = cell
+                        .label
+                        .chars()
+                        .take(1)
+                        .collect::<String>()
+                        .to_uppercase();
+                    glyph(
+                        c,
+                        clip,
+                        text,
+                        &initial,
+                        16. * s,
+                        th.ink.color(1.),
+                        [x, ay, side, side],
+                    );
+                }
+            }
+            let tx = x + side + 12. * s;
+            let tw = w - side - 12. * s;
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                13. * s,
+                true,
+                fg,
+                [tx, y + 5. * s, tw, 20. * s],
+                Align::Left,
+            );
+            label(
+                c,
+                clip,
+                text,
+                sub,
+                10. * s,
+                false,
+                dim,
+                [tx, y + 24. * s, tw, 16. * s],
+                Align::Left,
+            );
+        }
+        Kind::Icon => {
+            let side = h.min(w).min(32. * s);
+            let (bx, by) = (x + (w - side) * 0.5, y + (h - side) * 0.5);
+            let color = if cell.active {
+                rounded(c, clip, bx, by, side, side, 10. * s, th.ac(0.22));
+                th.p.accent.color(1.)
+            } else {
+                if t.hot {
+                    rounded(c, clip, bx, by, side, side, 10. * s, th.fg(0.09));
+                }
+                th.fg(0.8)
+            };
+            glyph(
+                c,
+                clip,
+                text,
+                &cell.label,
+                15. * s,
+                color,
+                [bx, by, side, side],
+            );
+        }
+        Kind::Tile { icon, sub, chevron } => {
+            let (bg, border) = match (cell.active, t.hot) {
+                (true, false) => (th.ac(0.22), th.ac(0.55)),
+                (true, true) => (th.ac(0.30), th.ac(0.70)),
+                (false, false) => (th.fg(0.045), th.fg(0.08)),
+                (false, true) => (th.fg(0.08), th.ac(0.40)),
+            };
+            boxed(c, clip, r, 16. * s, bg, border);
+            let side = 30. * s;
+            badge(
+                c,
+                clip,
+                text,
+                th,
+                icon,
+                cell.active,
+                x + 12. * s,
+                y + (h - side) * 0.5,
+                side,
+            );
+            let tx = x + 52. * s;
+            let tw = w - 52. * s - if *chevron { 26. * s } else { 10. * s };
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                12.5 * s,
+                true,
+                fg,
+                [tx, y + 9. * s, tw, 18. * s],
+                Align::Left,
+            );
+            label(
+                c,
+                clip,
+                text,
+                sub,
+                10. * s,
+                false,
+                dim,
+                [tx, y + 27. * s, tw, 16. * s],
+                Align::Left,
+            );
+            if *chevron {
+                glyph(
+                    c,
+                    clip,
+                    text,
+                    "\u{f0142}",
+                    14. * s,
+                    th.fg(0.6),
+                    [x + w - 30. * s, y, 24. * s, h],
+                );
+            }
+        }
+        Kind::Badge(_) => {
+            let side = 32. * s;
+            let (bx, by) = (x, y + (h - side) * 0.5);
+            let (bg, ink) = if cell.active {
+                (th.fg(if t.hot { 0.14 } else { 0.08 }), th.fg(0.45))
+            } else {
+                (
+                    th.ac(if t.hot { 0.30 } else { 0.18 }),
+                    th.p.accent.color(1.),
+                )
+            };
+            rounded(c, clip, bx, by, side, side, 10. * s, bg);
+            glyph(
+                c,
+                clip,
+                text,
+                &cell.label,
+                14. * s,
+                ink,
+                [bx, by, side, side],
+            );
+        }
+        Kind::Volume { sub, value } => {
+            let vw = text.measure(value, 11. * s, true) + 4. * s;
+            let top = if sub.is_empty() {
+                y + 6. * s
+            } else {
+                y + 1. * s
+            };
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                12. * s,
+                false,
+                fg,
+                [x + 2. * s, top, w - vw - 8. * s, 18. * s],
+                Align::Left,
+            );
+            if !sub.is_empty() {
+                label(
+                    c,
+                    clip,
+                    text,
+                    sub,
+                    10. * s,
+                    false,
+                    dim,
+                    [x + 2. * s, y + 18. * s, w - vw - 8. * s, 14. * s],
+                    Align::Left,
+                );
+            }
+            label(
+                c,
+                clip,
+                text,
+                value,
+                11. * s,
+                true,
+                th.p.accent.color(1.),
+                [x, top, w - 2. * s, 18. * s],
+                Align::Right,
+            );
+            slider(c, clip, th, cell.slider.unwrap_or(0.), x, y + h - 9. * s, w);
+        }
+        Kind::Chip(icon) => {
+            let bg = if cell.active {
+                Some(th.ac(0.22))
+            } else if t.hot {
+                Some(th.fg(0.09))
+            } else {
+                None
+            };
+            if let Some(bg) = bg {
+                rounded(c, clip, x, y, w, h, 10. * s, bg);
+            }
+            glyph(
+                c,
+                clip,
+                text,
+                icon,
+                13. * s,
+                th.fg(0.85),
+                [x + 4. * s, y, 22. * s, h],
+            );
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                12. * s,
+                false,
+                th.fg(0.85),
+                [x + 30. * s, y, w - 34. * s, h],
+                Align::Left,
+            );
+        }
+        Kind::Square(icon) => {
+            let side = 42. * s;
+            let bx = x + (w - side) * 0.5;
+            let bg = if cell.active {
+                th.p.accent.color(1.)
+            } else if t.hot {
+                th.ac(0.28)
+            } else {
+                th.fg(0.06)
+            };
+            rounded(c, clip, bx, y, side, side, 14. * s, bg);
+            let ink = if cell.active { th.ink.color(1.) } else { fg };
+            glyph(c, clip, text, icon, 16. * s, ink, [bx, y, side, side]);
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                9.5 * s,
+                false,
+                th.fg(0.6),
+                [x - 4. * s, y + side + 4. * s, w + 8. * s, 16. * s],
+                Align::Center,
+            );
+        }
+        Kind::Media(sub) => {
+            glyph(
+                c,
+                clip,
+                text,
+                "\u{f075a}",
+                18. * s,
+                th.p.accent.color(1.),
+                [x + 10. * s, y, 28. * s, h],
+            );
+            let tx = x + 46. * s;
+            let tw = w - 50. * s;
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                12.5 * s,
+                true,
+                fg,
+                [tx, y + 11. * s, tw, 18. * s],
+                Align::Left,
+            );
+            label(
+                c,
+                clip,
+                text,
+                sub,
+                10. * s,
+                false,
+                dim,
+                [tx, y + 29. * s, tw, 16. * s],
+                Align::Left,
+            );
+        }
+        Kind::Play(filled) => {
+            let side = if *filled { 34. * s } else { 30. * s };
+            let (bx, by) = (x + (w - side) * 0.5, y + (h - side) * 0.5);
+            let ink = if *filled {
+                let bg = if t.hot {
+                    th.p.accent.mix(th.p.fg, 0.2)
+                } else {
+                    th.p.accent
+                };
+                rounded(c, clip, bx, by, side, side, 11. * s, bg.color(1.));
+                th.ink.color(1.)
+            } else {
+                if t.hot {
+                    rounded(c, clip, bx, by, side, side, 10. * s, th.fg(0.1));
+                }
+                th.fg(0.85)
+            };
+            glyph(
+                c,
+                clip,
+                text,
+                &cell.label,
+                15. * s,
+                ink,
+                [bx, by, side, side],
+            );
+        }
+        Kind::Note(body) => {
+            let bg = if t.hot { th.fg(0.08) } else { th.fg(0.045) };
+            boxed(c, clip, r, 12. * s, bg, th.fg(0.08));
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                12. * s,
+                true,
+                fg,
+                [x + 14. * s, y + 7. * s, w - 24. * s, 18. * s],
+                Align::Left,
+            );
+            label(
+                c,
+                clip,
+                text,
+                body,
+                10.5 * s,
+                false,
+                dim,
+                [x + 14. * s, y + 25. * s, w - 24. * s, 16. * s],
+                Align::Left,
+            );
+        }
+        Kind::Day(heading) => {
+            if *heading {
+                label(
+                    c,
+                    clip,
+                    text,
+                    &cell.label,
+                    10. * s,
+                    false,
+                    th.fg(0.45),
+                    r,
+                    Align::Center,
+                );
+            } else if cell.active {
+                let side = h.min(w) - 4. * s;
+                rounded(
+                    c,
+                    clip,
+                    x + (w - side) * 0.5,
+                    y + (h - side) * 0.5,
+                    side,
+                    side,
+                    side * 0.5,
+                    th.p.accent.color(1.),
+                );
+                label(
+                    c,
+                    clip,
+                    text,
+                    &cell.label,
+                    12.5 * s,
+                    true,
+                    th.ink.color(1.),
+                    r,
+                    Align::Center,
+                );
+            } else if !cell.label.is_empty() {
+                label(
+                    c,
+                    clip,
+                    text,
+                    &cell.label,
+                    12.5 * s,
+                    false,
+                    th.fg(0.85),
+                    r,
+                    Align::Center,
+                );
+            }
+        }
+        Kind::Month => {
+            if t.hot {
+                rounded(c, clip, x, y, w, h, 10. * s, th.fg(0.06));
+            }
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                14. * s,
+                true,
+                fg,
+                r,
+                Align::Center,
+            );
+        }
+        Kind::Item { icon, sub } => {
+            let (bg, border) = if cell.active {
+                (Some(th.ac(0.22)), th.ac(0.55))
+            } else if t.hot {
+                (Some(th.fg(0.07)), th.fg(0.10))
+            } else {
+                (None, th.fg(0.))
+            };
+            if let Some(bg) = bg {
+                boxed(c, clip, r, 12. * s, bg, border);
+            }
+            let side = 32. * s;
+            let by = y + (h - side) * 0.5;
+            match &t.image {
+                Some(image) => draw_image(c, clip, image, x + 6. * s, by, side, 8. * s),
+                None if !icon.is_empty() => {
+                    rounded(c, clip, x + 6. * s, by, side, side, 10. * s, th.fg(0.08));
+                    let ink = if cell.active {
+                        th.p.accent.color(1.)
+                    } else {
+                        th.fg(0.85)
+                    };
+                    glyph(
+                        c,
+                        clip,
+                        text,
+                        icon,
+                        14. * s,
+                        ink,
+                        [x + 6. * s, by, side, side],
+                    );
+                }
+                None => {}
+            }
+            let tx = x + side + 16. * s;
+            let tw = w - side - 24. * s;
+            let color = if button || cell.active {
+                fg
+            } else {
+                th.fg(0.45)
+            };
+            if sub.is_empty() {
+                label(
+                    c,
+                    clip,
+                    text,
+                    &cell.label,
+                    12.5 * s,
+                    false,
+                    color,
+                    [tx, y, tw, h],
+                    Align::Left,
+                );
+            } else {
+                label(
+                    c,
+                    clip,
+                    text,
+                    &cell.label,
+                    12.5 * s,
+                    false,
+                    color,
+                    [tx, y + 5. * s, tw, 18. * s],
+                    Align::Left,
+                );
+                label(
+                    c,
+                    clip,
+                    text,
+                    sub,
+                    10. * s,
+                    false,
+                    dim,
+                    [tx, y + 23. * s, tw, 15. * s],
+                    Align::Left,
+                );
+            }
+        }
+        Kind::Tab => {
+            let (bg, ink, bold) = if cell.active {
+                (th.p.accent.color(1.), th.ink.color(1.), true)
+            } else if t.hot {
+                (th.fg(0.09), fg, false)
+            } else {
+                (th.fg(0.045), th.fg(0.75), false)
+            };
+            rounded(c, clip, x, y, w, h, 12. * s, bg);
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                12. * s,
+                bold,
+                ink,
+                [x + 8. * s, y, w - 16. * s, h],
+                Align::Center,
+            );
+        }
+        Kind::Cover => {
+            let side = h.min(w);
+            let cx = x + (w - side) * 0.5;
+            match &t.image {
+                Some(image) => draw_image(c, clip, image, cx, y, side, 18. * s),
+                None => {
+                    boxed(
+                        c,
+                        clip,
+                        [cx, y, side, side],
+                        18. * s,
+                        th.ac(0.10),
+                        th.ac(0.30),
+                    );
+                    glyph(
+                        c,
+                        clip,
+                        text,
+                        "\u{f075a}",
+                        54. * s,
+                        th.ac(0.7),
+                        [cx, y, side, side],
+                    );
                 }
             }
         }
-    }
-}
-fn paint(c: &mut Canvas<'_>, text: &mut TextRenderer, t: &Tile) {
-    let sc = c.scale;
-    let (x, y, w, h) = (
-        t.rect.x as f32 * sc,
-        t.rect.y as f32 * sc,
-        t.rect.w as f32 * sc,
-        t.rect.h as f32 * sc,
-    );
-    let body = t.style == Style::Body;
-    let button = t.cell.action != Action::None;
-    let accent = rgb(221, 172, 200);
-    if body && (button || t.cell.active) || t.style == Style::Query {
-        rounded(
-            c,
-            x,
-            y,
-            w,
-            h,
-            7. * sc,
-            if t.cell.active {
-                rgb(93, 65, 83)
-            } else if t.selected && button {
-                rgb(71, 53, 66)
-            } else {
-                rgb(47, 42, 51)
-            },
-        );
-    }
-    let mut left = if t.style == Style::Title { 0. } else { 9. * sc };
-    if let Some(image) = &t.image {
-        let size = if t.cell.cover { h - 4. * sc } else { 24. * sc };
-        let ix = if t.cell.cover {
-            x + (w - size) * 0.5
-        } else {
-            x + 5. * sc
-        };
-        let iy = y + (h - size) * 0.5;
-        draw_image(c, image, ix, iy, size);
-        if !t.cell.cover {
-            left += size;
+        Kind::Track(artist) => {
+            label(
+                c,
+                clip,
+                text,
+                &cell.label,
+                14. * s,
+                true,
+                fg,
+                [x, y + 4. * s, w, 22. * s],
+                Align::Center,
+            );
+            label(
+                c,
+                clip,
+                text,
+                artist,
+                11. * s,
+                false,
+                dim,
+                [x, y + 26. * s, w, 18. * s],
+                Align::Center,
+            );
         }
     }
-    if let Some(f) = t.cell.slider {
-        let bar = (w - 18. * sc).max(1.);
-        c.fill_rect(x + 9. * sc, y + h - 5. * sc, bar, 2. * sc, rgb(92, 78, 89));
-        c.fill_rect(
-            x + 9. * sc,
-            y + h - 5. * sc,
-            bar * f as f32,
-            2. * sc,
-            accent,
-        );
-    }
-    let px = match t.style {
-        Style::Title => 22.,
-        Style::Footer => 11.,
-        _ => 13.,
-    } * sc;
-    let fg = if t.style == Style::Footer || (!button && body && !t.cell.active) {
-        rgb(202, 190, 201)
-    } else {
-        rgb(246, 237, 243)
-    };
-    let sanitized = t
-        .cell
-        .label
-        .lines()
-        .next()
-        .unwrap_or("")
-        .chars()
-        .take(512)
-        .collect::<String>();
-    let content = elide(&sanitized, (w - left - 6. * sc).max(1.) as f64, |s| {
-        text.measure(s, px, false) as f64
-    });
-    let shaped = text.shape(&content, px, false);
-    let centered = body && !t.cell.wide && t.image.is_none() && w < 180. * sc;
-    let tx = if centered {
-        x + (w - shaped.width) * 0.5
-    } else {
-        x + left
-    };
-    let ty = y + (h - px * 1.3) * 0.5 - if t.cell.slider.is_some() { 2. * sc } else { 0. };
-    text.draw(&mut c.pixmap, c.region, &shaped, tx, ty, fg);
 }
-fn draw_image(c: &mut Canvas<'_>, image: &Pixmap, x: f32, y: f32, side: f32) {
+fn draw_image(
+    c: &mut Canvas<'_>,
+    clip: &Region,
+    image: &Pixmap,
+    x: f32,
+    y: f32,
+    side: f32,
+    radius: f32,
+) {
     let ratio = (side / image.width() as f32).min(side / image.height() as f32);
     let w = image.width() as f32 * ratio;
     let h = image.height() as f32 * ratio;
     let x = x + (side - w) * 0.5;
     let y = y + (side - h) * 0.5;
-    let r = (6. * c.scale).min(w * 0.5).min(h * 0.5);
+    let r = radius.min(w * 0.5).min(h * 0.5);
     let stride = c.width() as usize;
     let bound =
         victoria_common::layout::Rect::new(x as i32, y as i32, w.ceil() as i32, h.ceil() as i32);
-    for rect in c.region.rects() {
-        if let Some(area) = rect.intersect(&bound) {
-            for j in area.y..area.bottom() {
-                for i in area.x..area.right() {
-                    let a = i as f32 + 0.5 - x;
-                    let b = j as f32 + 0.5 - y;
-                    if (a - a.clamp(r, w - r)).powi(2) + (b - b.clamp(r, h - r)).powi(2) > r * r {
-                        continue;
-                    }
-                    let src = image.pixels()[((b / ratio) as u32).min(image.height() - 1) as usize
-                        * image.width() as usize
-                        + ((a / ratio) as u32).min(image.width() - 1) as usize];
-                    if src.alpha() > 0 {
-                        c.pixmap.pixels_mut()[j as usize * stride + i as usize] = src;
-                    }
+    for rect in clip.rects() {
+        let Some(area) = rect
+            .intersect(&bound)
+            .and_then(|a| a.clamp_to(stride as i32, c.height() as i32))
+        else {
+            continue;
+        };
+        for j in area.y..area.bottom() {
+            for i in area.x..area.right() {
+                let a = i as f32 + 0.5 - x;
+                let b = j as f32 + 0.5 - y;
+                let d = ((a - a.clamp(r, w - r)).powi(2) + (b - b.clamp(r, h - r)).powi(2)).sqrt();
+                // Antialiased corner: coverage over the last pixel.
+                let cover = (r + 0.5 - d).clamp(0., 1.);
+                if cover <= 0. {
+                    continue;
                 }
+                let src = image.pixels()[((b / ratio) as u32).min(image.height() - 1) as usize
+                    * image.width() as usize
+                    + ((a / ratio) as u32).min(image.width() - 1) as usize];
+                let alpha = src.alpha() as f32 / 255. * cover;
+                if alpha <= 0. {
+                    continue;
+                }
+                let dst = &mut c.pixmap.pixels_mut()[j as usize * stride + i as usize];
+                let k = cover;
+                let mix =
+                    |s: u8, d: u8| (s as f32 * k + d as f32 * (1. - alpha)).round().min(255.) as u8;
+                *dst = tiny_skia::PremultipliedColorU8::from_rgba(
+                    mix(src.red(), dst.red()),
+                    mix(src.green(), dst.green()),
+                    mix(src.blue(), dst.blue()),
+                    mix(src.alpha(), dst.alpha()),
+                )
+                .unwrap_or(*dst);
             }
         }
     }
@@ -776,6 +1812,9 @@ impl CompositorHandler for State {
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {
         if let Some(w) = &mut self.window {
             w.frame = false;
+        }
+        if (self.target - self.scroll).abs() >= 0.5 {
+            self.dirty = true;
         }
         if self.trace.is_some() {
             stamp(&self.trace, "frame");
@@ -928,11 +1967,23 @@ impl KeyboardHandler for State {
             Keysym::Escape => self.m.exit = true,
             Keysym::Down | Keysym::Tab => self.move_selection(1),
             Keysym::Up => self.move_selection(-1),
-            Keysym::Left => self.selected.1 = self.selected.1.saturating_sub(1),
+            Keysym::Left => {
+                self.key_nav = true;
+                self.selected.1 = self.selected.1.saturating_sub(1)
+            }
             Keysym::Right => {
+                self.key_nav = true;
                 if let Some(row) = rows.get(self.selected.0) {
                     self.selected.1 = (self.selected.1 + 1).min(row.len().saturating_sub(1));
                 }
+            }
+            Keysym::Page_Down => {
+                let (top, bottom) = self.viewport();
+                self.target = (self.target + (bottom - top) * 0.8).min(self.max_scroll);
+            }
+            Keysym::Page_Up => {
+                let (top, bottom) = self.viewport();
+                self.target = (self.target - (bottom - top) * 0.8).max(0.);
             }
             Keysym::Return | Keysym::KP_Enter => {
                 if let Some(c) = cell {
@@ -953,14 +2004,14 @@ impl KeyboardHandler for State {
             Keysym::BackSpace if self.m.search() => {
                 self.m.query.pop();
                 self.selected = (0, 0);
-                self.scroll = 0;
+                self.target = 0.;
             }
             _ if self.m.search() => {
                 if let Some(s) = e.utf8.filter(|s| s.chars().all(|c| !c.is_control())) {
                     if self.m.query.len() + s.len() <= 256 {
                         self.m.query.push_str(&s);
                         self.selected = (0, 0);
-                        self.scroll = 0;
+                        self.target = 0.;
                     }
                 }
             }
@@ -998,8 +2049,27 @@ impl PointerHandler for State {
     ) {
         for e in events {
             let (x, y) = e.position;
-            let tile = self.tiles.iter().find(|t| t.rect.contains(x, y)).cloned();
+            let tile = self.tile_at(x, y);
             match e.kind {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    if self.drag.is_some() {
+                        self.slide(x, false);
+                    }
+                    let hover = tile.as_ref().and_then(|t| t.at);
+                    let close = tile.as_ref().is_some_and(|t| t.style == Style::Close);
+                    if hover != self.hover || close != self.close_hot {
+                        self.hover = hover;
+                        self.close_hot = close;
+                        self.dirty = true;
+                    }
+                }
+                PointerEventKind::Leave { .. } => {
+                    if self.hover.is_some() || self.close_hot {
+                        self.hover = None;
+                        self.close_hot = false;
+                        self.dirty = true;
+                    }
+                }
                 PointerEventKind::Press { button, .. }
                     if Button::from_linux(button) == Button::Left =>
                 {
@@ -1017,7 +2087,6 @@ impl PointerHandler for State {
                         self.slide(x, false);
                     }
                 }
-                PointerEventKind::Motion { .. } if self.drag.is_some() => self.slide(x, false),
                 PointerEventKind::Release { button, .. } => {
                     if self.drag.is_some() {
                         self.slide(x, true);
@@ -1040,11 +2109,11 @@ impl PointerHandler for State {
                     let steps =
                         self.wheel
                             .feed(vertical.discrete, vertical.absolute, vertical.stop);
-                    self.scroll = self
-                        .scroll
-                        .saturating_add_signed(steps as isize)
-                        .min(self.rows.saturating_sub(self.visible.max(1)));
-                    self.dirty = true;
+                    if steps != 0 {
+                        self.target =
+                            (self.target + steps as f64 * WHEEL).clamp(0., self.max_scroll);
+                        self.dirty = true;
+                    }
                 }
                 _ => {}
             }

@@ -56,6 +56,7 @@ use victoria_common::config::{Module, SeparatorStyle, Zone};
 use victoria_common::layout::{elide, RectF, Region};
 use victoria_ui::{
     input::{Button, ScrollAccumulator},
+    palette::{Palette, Rgb},
     shm::{Canvas, RenderOutcome, ShmCanvas},
     surface::{ScaleGlobals, ScaleHandler, SurfaceScale},
     text::TextRenderer,
@@ -1117,30 +1118,57 @@ fn wallpaper_widgets(app: &App, width: f64, height: f64) -> Vec<W> {
 // Painting
 // ---------------------------------------------------------------------------
 
-fn rgb(r: u8, g: u8, b: u8) -> Color {
-    Color::from_rgba8(r, g, b, 255)
+/// Colours of the Settings window, all from the Wallust palette (opaque,
+/// composited over its background) — the same design system as the panels.
+#[derive(Clone)]
+struct Theme {
+    bg: Color,
+    panel: Color,
+    card: Color,
+    card_border: Color,
+    control: Color,
+    focus: Color,
+    disabled: Color,
+    off: Color,
+    border: Color,
+    accent: Color,
+    accent_dark: Color,
+    ink: Color,
+    fg: Color,
+    muted: Color,
+    scroll: Color,
+    warn: Color,
+    error: Color,
+    ok: Color,
 }
-
-struct Theme;
 impl Theme {
-    const BG: (u8, u8, u8) = (27, 24, 30);
-    const PANEL: (u8, u8, u8) = (34, 30, 38);
-    const CARD: (u8, u8, u8) = (40, 35, 45);
-    const CONTROL: (u8, u8, u8) = (52, 46, 57);
-    const FOCUS: (u8, u8, u8) = (78, 58, 73);
-    const ACCENT: (u8, u8, u8) = (221, 172, 200);
-    const ACCENT_DARK: (u8, u8, u8) = (93, 65, 83);
-    const FG: (u8, u8, u8) = (246, 237, 243);
-    const MUTED: (u8, u8, u8) = (190, 177, 188);
-    const WARN: (u8, u8, u8) = (240, 196, 120);
-    const ERROR: (u8, u8, u8) = (240, 130, 130);
-    const OK: (u8, u8, u8) = (150, 214, 160);
-}
-fn c3(t: (u8, u8, u8)) -> Color {
-    rgb(t.0, t.1, t.2)
+    fn new(p: &Palette) -> Self {
+        let over = |c: Rgb, a: f32| c.over(p.bg, a).color(1.0);
+        Theme {
+            bg: p.bg.color(1.0),
+            panel: over(p.fg, 0.03),
+            card: over(p.fg, 0.045),
+            card_border: over(p.fg, 0.09),
+            control: over(p.fg, 0.07),
+            focus: over(p.accent, 0.22),
+            disabled: over(p.fg, 0.04),
+            off: over(p.fg, 0.18),
+            border: over(p.accent, 0.5),
+            accent: p.accent.color(1.0),
+            accent_dark: over(p.accent, 0.22),
+            ink: p.on_accent().color(1.0),
+            fg: p.fg.color(1.0),
+            muted: over(p.fg, 0.55),
+            scroll: over(p.fg, 0.22),
+            warn: Rgb(240, 196, 120).color(1.0),
+            error: p.urgent.color(1.0),
+            ok: Rgb(150, 214, 160).color(1.0),
+        }
+    }
 }
 
 struct Painter<'a> {
+    th: &'a Theme,
     text: &'a mut TextRenderer,
     thumbs: Option<&'a HashMap<String, Arc<Pixmap>>>,
 }
@@ -1177,6 +1205,7 @@ impl Painter<'_> {
     }
 
     fn paint(&mut self, c: &mut Canvas<'_>, it: &W) {
+        let th = self.th;
         let sc = c.scale;
         let (x, y, wd, h) = (
             it.rect.x as f32 * sc,
@@ -1187,7 +1216,7 @@ impl Painter<'_> {
         if wd <= 0.0 || h <= 0.0 {
             return;
         }
-        let r = 7.0 * sc;
+        let r = 10.0 * sc;
         let body = 13.0 * sc;
         let focus_ring = |c: &mut Canvas<'_>| {
             if it.focused {
@@ -1197,62 +1226,51 @@ impl Painter<'_> {
                     wd + 4.0 * sc,
                     h + 4.0 * sc,
                     r + 2.0 * sc,
-                    c3(Theme::ACCENT),
+                    th.accent,
                 );
             }
         };
         match &it.kind {
-            K::Panel => solid(c, x, y, wd, h, c3(Theme::PANEL)),
-            K::Card => c.fill_rounded(x, y, wd, h, 10.0 * sc, c3(Theme::CARD)),
+            K::Panel => solid(c, x, y, wd, h, th.panel),
+            K::Card => {
+                c.fill_rounded(x, y, wd, h, 14.0 * sc, th.card_border);
+                c.fill_rounded(
+                    x + sc,
+                    y + sc,
+                    wd - 2.0 * sc,
+                    h - 2.0 * sc,
+                    13.0 * sc,
+                    th.card,
+                );
+            }
             K::Scrim => solid(c, x, y, wd, h, Color::from_rgba8(0, 0, 0, 140)),
-            K::Title => self.label(c, &it.label, (x, y, wd, h), 21.0 * sc, c3(Theme::FG), false),
-            K::Heading => self.label(c, &it.label, (x, y, wd, h), 15.0 * sc, c3(Theme::FG), false),
-            K::Text => self.label(c, &it.label, (x, y, wd, h), body, c3(Theme::FG), false),
-            K::Muted => self.label(
-                c,
-                &it.label,
-                (x, y, wd, h),
-                12.0 * sc,
-                c3(Theme::MUTED),
-                false,
-            ),
-            K::Warn => self.label(
-                c,
-                &it.label,
-                (x, y, wd, h),
-                12.0 * sc,
-                c3(Theme::WARN),
-                false,
-            ),
-            K::Error => self.label(
-                c,
-                &it.label,
-                (x, y, wd, h),
-                12.0 * sc,
-                c3(Theme::ERROR),
-                false,
-            ),
+            K::Title => self.label(c, &it.label, (x, y, wd, h), 21.0 * sc, th.fg, false),
+            K::Heading => self.label(c, &it.label, (x, y, wd, h), 15.0 * sc, th.fg, false),
+            K::Text => self.label(c, &it.label, (x, y, wd, h), body, th.fg, false),
+            K::Muted => self.label(c, &it.label, (x, y, wd, h), 12.0 * sc, th.muted, false),
+            K::Warn => self.label(c, &it.label, (x, y, wd, h), 12.0 * sc, th.warn, false),
+            K::Error => self.label(c, &it.label, (x, y, wd, h), 12.0 * sc, th.error, false),
             K::Check(ok) => self.label(
                 c,
                 if *ok { "\u{f00c}" } else { "\u{f00d}" },
                 (x, y, wd, h),
                 body,
-                c3(if *ok { Theme::OK } else { Theme::ERROR }),
+                if *ok { th.ok } else { th.error },
                 true,
             ),
             K::Button { primary, enabled } => {
                 focus_ring(c);
                 let bg = match (primary, enabled) {
-                    (true, true) => Theme::ACCENT,
-                    (_, false) => (44, 39, 49),
-                    _ if it.focused => Theme::FOCUS,
-                    _ => Theme::CONTROL,
+                    (true, true) => th.accent,
+                    (_, false) => th.disabled,
+                    _ if it.focused => th.focus,
+                    _ => th.control,
                 };
-                c.fill_rounded(x, y, wd, h, r, c3(bg));
+                c.fill_rounded(x, y, wd, h, r, bg);
                 let fg = match (primary, enabled) {
-                    (true, true) => rgb(40, 24, 36),
-                    (_, false) => c3(Theme::MUTED),
-                    _ => c3(Theme::FG),
+                    (true, true) => th.ink,
+                    (_, false) => th.muted,
+                    _ => th.fg,
                 };
                 self.label(
                     c,
@@ -1265,14 +1283,14 @@ impl Painter<'_> {
             }
             K::Tab { active, dirty } => {
                 if *active {
-                    c.fill_rounded(x, y, wd, h, r, c3(Theme::ACCENT_DARK));
+                    c.fill_rounded(x, y, wd, h, r, th.accent_dark);
                 }
                 self.label(
                     c,
                     &it.label,
                     (x + 12.0 * sc, y, wd - 40.0 * sc, h),
                     body,
-                    c3(Theme::FG),
+                    th.fg,
                     false,
                 );
                 if *dirty {
@@ -1281,7 +1299,7 @@ impl Painter<'_> {
                         "●",
                         (x + wd - 26.0 * sc, y, 18.0 * sc, h),
                         11.0 * sc,
-                        c3(Theme::WARN),
+                        th.warn,
                         true,
                     );
                 }
@@ -1294,11 +1312,7 @@ impl Painter<'_> {
                     wd,
                     h,
                     r,
-                    c3(if it.focused {
-                        Theme::FOCUS
-                    } else {
-                        Theme::CONTROL
-                    }),
+                    if it.focused { th.focus } else { th.control },
                 );
                 let (pw, ph) = (40.0 * sc, 20.0 * sc);
                 let (px_, py) = (x + 10.0 * sc, y + (h - ph) * 0.5);
@@ -1308,7 +1322,7 @@ impl Painter<'_> {
                     pw,
                     ph,
                     ph * 0.5,
-                    c3(if *on { Theme::ACCENT } else { (92, 82, 96) }),
+                    if *on { th.accent } else { th.off },
                 );
                 let knob = if *on {
                     px_ + pw - ph + 2.0 * sc
@@ -1321,14 +1335,14 @@ impl Painter<'_> {
                     ph - 4.0 * sc,
                     ph - 4.0 * sc,
                     (ph - 4.0 * sc) * 0.5,
-                    c3(Theme::FG),
+                    if *on { th.ink } else { th.fg },
                 );
                 self.label(
                     c,
                     &it.label,
                     (x + 60.0 * sc, y, wd - 70.0 * sc, h),
                     body,
-                    c3(Theme::FG),
+                    th.fg,
                     false,
                 );
             }
@@ -1340,11 +1354,7 @@ impl Painter<'_> {
                     wd,
                     h,
                     r,
-                    c3(if it.focused {
-                        Theme::FOCUS
-                    } else {
-                        Theme::CONTROL
-                    }),
+                    if it.focused { th.focus } else { th.control },
                 );
                 let (a, b) = if it.kind == K::Stepper {
                     ("−", "+")
@@ -1352,13 +1362,13 @@ impl Painter<'_> {
                     ("‹", "›")
                 };
                 let side = 30.0 * sc;
-                self.label(c, a, (x, y, side, h), 15.0 * sc, c3(Theme::ACCENT), true);
+                self.label(c, a, (x, y, side, h), 15.0 * sc, th.accent, true);
                 self.label(
                     c,
                     b,
                     (x + wd - side, y, side, h),
                     15.0 * sc,
-                    c3(Theme::ACCENT),
+                    th.accent,
                     true,
                 );
                 self.label(
@@ -1366,27 +1376,27 @@ impl Painter<'_> {
                     &it.label,
                     (x + side, y, wd - 2.0 * side, h),
                     body,
-                    c3(Theme::FG),
+                    th.fg,
                     true,
                 );
             }
             K::Field { editing, invalid } => {
                 focus_ring(c);
                 let border = if *invalid {
-                    Theme::ERROR
+                    th.error
                 } else if *editing {
-                    Theme::ACCENT
+                    th.accent
                 } else {
-                    Theme::CONTROL
+                    th.control
                 };
-                c.fill_rounded(x, y, wd, h, r, c3(border));
+                c.fill_rounded(x, y, wd, h, r, border);
                 c.fill_rounded(
                     x + 1.5 * sc,
                     y + 1.5 * sc,
                     wd - 3.0 * sc,
                     h - 3.0 * sc,
                     r - 1.0,
-                    c3(Theme::BG),
+                    th.bg,
                 );
                 let mut s = it.label.clone();
                 if *editing {
@@ -1397,24 +1407,24 @@ impl Painter<'_> {
                     &s,
                     (x + 10.0 * sc, y, wd - 20.0 * sc, h),
                     body,
-                    c3(Theme::FG),
+                    th.fg,
                     false,
                 );
             }
             K::Chip { enabled, reorder } => {
                 focus_ring(c);
                 let bg = if *reorder {
-                    Theme::ACCENT_DARK
+                    th.accent_dark
                 } else if it.focused {
-                    Theme::FOCUS
+                    th.focus
                 } else {
-                    Theme::CONTROL
+                    th.control
                 };
-                c.fill_rounded(x, y, wd, h, r, c3(bg));
+                c.fill_rounded(x, y, wd, h, r, bg);
                 if *reorder {
-                    c.fill_rounded(x, y, 4.0 * sc, h, 2.0 * sc, c3(Theme::ACCENT));
+                    c.fill_rounded(x, y, 4.0 * sc, h, 2.0 * sc, th.accent);
                 }
-                let fg = c3(if *enabled { Theme::FG } else { Theme::MUTED });
+                let fg = if *enabled { th.fg } else { th.muted };
                 let mut s = it.label.clone();
                 if *reorder {
                     s = format!("\u{f0dc} {s}");
@@ -1428,8 +1438,8 @@ impl Painter<'_> {
                     false,
                 );
             }
-            K::Insert => c.fill_rect(x, y, wd, h, c3(Theme::ACCENT)),
-            K::Scroll => c.fill_rounded(x, y, wd, h, wd * 0.5, rgb(110, 96, 108)),
+            K::Insert => c.fill_rect(x, y, wd, h, th.accent),
+            K::Scroll => c.fill_rounded(x, y, wd, h, wd * 0.5, th.scroll),
             K::Catalog { desc, warn } => {
                 focus_ring(c);
                 c.fill_rounded(
@@ -1438,11 +1448,7 @@ impl Painter<'_> {
                     wd,
                     h,
                     r,
-                    c3(if it.focused {
-                        Theme::FOCUS
-                    } else {
-                        Theme::CONTROL
-                    }),
+                    if it.focused { th.focus } else { th.control },
                 );
                 let half = h * 0.5;
                 self.label(
@@ -1450,24 +1456,24 @@ impl Painter<'_> {
                     &it.label,
                     (x + 10.0 * sc, y + 2.0 * sc, wd - 20.0 * sc, half),
                     body,
-                    c3(Theme::FG),
+                    th.fg,
                     false,
                 );
                 let (t, col) = match warn {
-                    Some(wn) => (format!("\u{f071} {wn}"), Theme::WARN),
-                    None => (desc.clone(), Theme::MUTED),
+                    Some(wn) => (format!("\u{f071} {wn}"), th.warn),
+                    None => (desc.clone(), th.muted),
                 };
                 self.label(
                     c,
                     &t,
                     (x + 10.0 * sc, y + half - 2.0 * sc, wd - 20.0 * sc, half),
                     11.0 * sc,
-                    c3(col),
+                    col,
                     false,
                 );
             }
             K::Preview(p) => {
-                c.fill_rounded(x, y, wd, h, 9.0 * sc, rgb(18, 16, 21));
+                c.fill_rounded(x, y, wd, h, 9.0 * sc, th.bg);
                 for chip in &p.chips {
                     let cx = x + chip.x as f32 * sc;
                     let cw = chip.w as f32 * sc;
@@ -1477,28 +1483,28 @@ impl Painter<'_> {
                             y + 10.0 * sc,
                             sc.max(1.0),
                             h - 20.0 * sc,
-                            rgb(110, 96, 108),
+                            th.scroll,
                         ),
                         Some(SeparatorStyle::Space) => {}
                         None => {
                             let bg = if chip.selected {
-                                Theme::ACCENT_DARK
+                                th.accent_dark
                             } else {
-                                (40, 35, 45)
+                                th.card
                             };
-                            c.fill_rounded(cx, y + 5.0 * sc, cw, h - 10.0 * sc, 6.0 * sc, c3(bg));
+                            c.fill_rounded(cx, y + 5.0 * sc, cw, h - 10.0 * sc, 6.0 * sc, bg);
                             self.label(
                                 c,
                                 &chip.label,
                                 (cx + 4.0 * sc, y, cw - 8.0 * sc, h),
                                 12.0 * sc,
-                                c3(Theme::FG),
+                                th.fg,
                                 true,
                             );
                         }
                     }
                     if chip.selected && chip.separator.is_some() {
-                        c.fill_rect(cx, y + h - 4.0 * sc, cw, 2.0 * sc, c3(Theme::ACCENT));
+                        c.fill_rect(cx, y + h - 4.0 * sc, cw, 2.0 * sc, th.accent);
                     }
                 }
             }
@@ -1510,21 +1516,21 @@ impl Painter<'_> {
                         wd + 6.0 * sc,
                         h + 6.0 * sc,
                         11.0 * sc,
-                        c3(Theme::ACCENT),
+                        th.accent,
                     );
                 }
-                c.fill_rounded(x, y, wd, h, 9.0 * sc, c3(Theme::CARD));
+                c.fill_rounded(x, y, wd, h, 9.0 * sc, th.card);
                 let ih = h - 26.0 * sc;
                 match self.thumbs.and_then(|t| t.get(key)) {
                     Some(img) => draw_image(c, img, x, y, wd, ih),
-                    None => self.label(c, "…", (x, y, wd, ih), 18.0 * sc, c3(Theme::MUTED), true),
+                    None => self.label(c, "…", (x, y, wd, ih), 18.0 * sc, th.muted, true),
                 }
                 self.label(
                     c,
                     &it.label,
                     (x + 8.0 * sc, y + ih, wd - 16.0 * sc, 26.0 * sc),
                     12.0 * sc,
-                    c3(if *selected { Theme::FG } else { Theme::MUTED }),
+                    if *selected { th.fg } else { th.muted },
                     true,
                 );
             }
@@ -1576,8 +1582,7 @@ fn solid(c: &mut Canvas<'_>, x: f32, y: f32, w: f32, h: f32, color: Color) {
 
 /// The window outline over whatever panels reach the edge: a 1 px border and
 /// transparent rounded corners (panels are plain rectangles).
-fn frame_edges(c: &mut Canvas<'_>, pw: f32, ph: f32, r: f32, line: f32) {
-    let border = rgb(102, 86, 99);
+fn frame_edges(c: &mut Canvas<'_>, pw: f32, ph: f32, r: f32, line: f32, border: Color) {
     solid(c, r, 0.0, pw - 2.0 * r, line, border);
     solid(c, r, ph - line, pw - 2.0 * r, line, border);
     solid(c, 0.0, r, line, ph - 2.0 * r, border);
@@ -1585,7 +1590,7 @@ fn frame_edges(c: &mut Canvas<'_>, pw: f32, ph: f32, r: f32, line: f32) {
     let stride = c.width() as usize;
     let size = r.ceil() as i32;
     let bg = tiny_skia::PremultipliedColorU8::TRANSPARENT;
-    let edge = tiny_skia::ColorU8::from_rgba(102, 86, 99, 255).premultiply();
+    let edge = border.premultiply().to_color_u8();
     for (cx, cy, x0, y0) in [
         (r, r, 0, 0),
         (pw - r, r, pw as i32 - size, 0),
@@ -1689,6 +1694,7 @@ struct State {
     trace: Option<PathBuf>,
     presentation: Option<WpPresentation>,
     clock_id: Option<u32>,
+    theme: Theme,
 }
 
 pub fn stamp(path: &Option<PathBuf>, what: &str) {
@@ -1741,6 +1747,10 @@ pub fn run(o: Options, app: App, rx: Channel<Update>) -> Result<()> {
     } else {
         (1000, 680)
     };
+    let theme = {
+        let set = &app.ed.base.settings;
+        Theme::new(&Palette::load(&set.color_mode, &set.accent))
+    };
     let mut st = State {
         app,
         seat_name: o.seat.clone(),
@@ -1768,6 +1778,7 @@ pub fn run(o: Options, app: App, rx: Channel<Update>) -> Result<()> {
         trace: std::env::var_os("VICTORIA_PANEL_TRACE").map(PathBuf::from),
         presentation: globals.bind(&qh, 1..=1, ()).ok(),
         clock_id: None,
+        theme,
     };
     queue.roundtrip(&mut st)?;
     let output = match o.output.as_ref() {
@@ -1969,6 +1980,7 @@ impl State {
         win.scale.apply(surf, self.width, self.height);
         let thumbs = self.app.picker.as_ref().map(|p| &p.thumbs);
         let mut painter = Painter {
+            th: &self.theme,
             text: &mut self.text,
             thumbs,
         };
@@ -1976,14 +1988,14 @@ impl State {
         let outcome = canvas.render(surf, sc, |c| {
             // Opaque background in one row fill; frame_edges() cuts the
             // rounded corners and draws the border afterwards.
-            c.clear(c3(Theme::BG));
+            c.clear(self.theme.bg);
             let (pw, ph) = (bw as f32, bh as f32);
             for it in items {
                 if c.needs(&it.rect.inflate(4.0).to_physical(scale120)) {
                     painter.paint(c, it);
                 }
             }
-            frame_edges(c, pw, ph, 14.0 * sc, sc.max(1.0));
+            frame_edges(c, pw, ph, 20.0 * sc, sc.max(1.0), self.theme.border);
         });
         if let RenderOutcome::Attached(_) = outcome {
             if self.first && self.trace.is_some() {

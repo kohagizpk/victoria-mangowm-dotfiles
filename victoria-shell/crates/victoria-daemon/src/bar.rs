@@ -51,111 +51,7 @@ const TAG_CELL: f64 = 22.0;
 // Palette
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rgb(pub u8, pub u8, pub u8);
-
-impl Rgb {
-    pub fn color(self, alpha: f32) -> Color {
-        Color::from_rgba8(
-            self.0,
-            self.1,
-            self.2,
-            (alpha.clamp(0.0, 1.0) * 255.0) as u8,
-        )
-    }
-
-    pub fn mix(self, other: Rgb, t: f32) -> Rgb {
-        let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-        Rgb(m(self.0, other.0), m(self.1, other.1), m(self.2, other.2))
-    }
-
-    pub fn parse(hex: &str) -> Option<Rgb> {
-        let h = hex.trim().trim_start_matches('#');
-        if h.len() != 6 {
-            return None;
-        }
-        let v = u32::from_str_radix(h, 16).ok()?;
-        Some(Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Palette {
-    pub bg: Rgb,
-    pub fg: Rgb,
-    pub accent: Rgb,
-    pub urgent: Rgb,
-    pub colors: [Rgb; 16],
-}
-
-impl Default for Palette {
-    fn default() -> Self {
-        let bg = Rgb(0x11, 0x10, 0x14);
-        let fg = Rgb(0xde, 0xda, 0xde);
-        let c5 = Rgb(0xb1, 0x8a, 0xa6);
-        Palette {
-            bg,
-            fg,
-            accent: c5.mix(Rgb(255, 255, 255), 0.15),
-            urgent: Rgb(0xb9, 0x41, 0x3e),
-            colors: [fg; 16],
-        }
-    }
-}
-
-impl Palette {
-    /// `@define-color name #rrggbb;` lines (waybar-colors.css of the current
-    /// generation). `accent` comes from settings in fixed colour mode.
-    pub fn parse(css: &str, color_mode: &str, accent: &str) -> Palette {
-        let mut p = Palette::default();
-        let mut c5 = None;
-        for line in css.lines() {
-            let Some(rest) = line.trim().strip_prefix("@define-color") else {
-                continue;
-            };
-            let mut parts = rest.split_whitespace();
-            let (Some(name), Some(value)) = (parts.next(), parts.next()) else {
-                continue;
-            };
-            let Some(rgb) = Rgb::parse(value.trim_end_matches(';')) else {
-                continue;
-            };
-            match name {
-                "background" => p.bg = rgb,
-                "foreground" => p.fg = rgb,
-                n => {
-                    if let Some(i) = n
-                        .strip_prefix("color")
-                        .and_then(|i| i.parse::<usize>().ok())
-                    {
-                        if i < 16 {
-                            p.colors[i] = rgb;
-                            if i == 5 {
-                                c5 = Some(rgb);
-                            }
-                            if i == 1 {
-                                p.urgent = rgb;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        p.accent = match (color_mode, Rgb::parse(accent)) {
-            ("fixed", Some(a)) => a,
-            _ => c5
-                .map(|c| c.mix(Rgb(255, 255, 255), 0.15))
-                .unwrap_or(p.accent),
-        };
-        p
-    }
-
-    pub fn load(color_mode: &str, accent: &str) -> Palette {
-        let path = victoria_common::paths::current_file("waybar-colors.css");
-        let css = std::fs::read_to_string(path).unwrap_or_default();
-        Palette::parse(&css, color_mode, accent)
-    }
-}
+pub use victoria_ui::palette::{Palette, Rgb};
 
 // ---------------------------------------------------------------------------
 // Wayland globals
@@ -422,13 +318,11 @@ pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
             let fmt = chip.options.format.as_deref();
             let view = match chip.module {
                 Module::Tags => {
-                    let mon = app
-                        .mango
-                        .monitor(output)
-                        .or_else(|| app.mango.active_monitor());
+                    // Strictly this output's tags: never another monitor's.
+                    let own = app.mango.tags_of(output);
                     let tags: Vec<(u8, TagLook)> = (1..=9u8)
                         .map(|i| {
-                            let t = mon.and_then(|m| m.tags.iter().find(|t| t.index == i));
+                            let t = own.and_then(|ts| ts.iter().find(|t| t.index == i));
                             let look = match t {
                                 Some(t) if t.is_urgent => TagLook::Urgent,
                                 Some(t) if t.is_active => TagLook::Active,
@@ -517,29 +411,44 @@ pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
                     )
                 }),
                 Module::Network => Some(match d.net.primary() {
-                    Some((name, _)) => {
-                        let rates = d
-                            .net_rates
-                            .map(|(rx, tx)| {
-                                format!(" \u{f063}{} \u{f062}{}", human_rate(rx), human_rate(tx))
-                            })
-                            .unwrap_or_default();
-                        let icon = if name.starts_with('w') {
-                            "\u{f1eb}"
-                        } else {
-                            "\u{f0200}"
+                    Some((iface, addr)) => {
+                        let wireless = d
+                            .net_name
+                            .as_ref()
+                            .map(|n| n.wireless)
+                            .unwrap_or_else(|| iface.starts_with('w'));
+                        let icon = if wireless { "\u{f0928}" } else { "\u{f0200}" };
+                        let name = d
+                            .net_name
+                            .as_ref()
+                            .map(|n| n.name.clone())
+                            .unwrap_or_else(|| iface.clone());
+                        // Name only by default; rates/IP need an explicit format.
+                        let text = match fmt {
+                            Some(f) => victoria_common::config::render_template(f, |k| {
+                                Some(match k {
+                                    "icon" => icon.to_owned(),
+                                    "name" => name.clone(),
+                                    "ifname" => iface.clone(),
+                                    "ipv4" => {
+                                        format!("{}.{}.{}.{}", addr[0], addr[1], addr[2], addr[3])
+                                    }
+                                    "down" => {
+                                        d.net_rates.map(|r| human_rate(r.0)).unwrap_or_default()
+                                    }
+                                    "up" => {
+                                        d.net_rates.map(|r| human_rate(r.1)).unwrap_or_default()
+                                    }
+                                    _ => return None,
+                                })
+                            }),
+                            None => format!("{icon} {}", name.chars().take(16).collect::<String>()),
                         };
-                        text_chip(
-                            chip,
-                            format!("{icon}{rates}"),
-                            p.fg,
-                            Some(Hit::Script("control", "")),
-                            true,
-                        )
+                        text_chip(chip, text, p.fg, Some(Hit::Script("control", "")), false)
                     }
                     None => text_chip(
                         chip,
-                        "\u{f0319} offline".into(),
+                        "\u{f092d} Offline".into(),
                         dim,
                         Some(Hit::Script("control", "")),
                         false,
@@ -594,10 +503,20 @@ pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
                 }),
                 Module::Clock => {
                     let now = local_now();
-                    let f = fmt.unwrap_or(default_clock_format(
-                        app.settings.clock_seconds,
-                        app.settings.clock_24h,
-                    ));
+                    let alt = app.bars.iter().any(|b| b.name == output && b.alt_clock);
+                    let date = match app.settings.date_format.as_str() {
+                        "mdy" => "{month}/{day}/{year}",
+                        "ymd" => "{year}-{month}-{day}",
+                        _ => "{day}/{month}/{year}",
+                    };
+                    let f = if alt {
+                        date
+                    } else {
+                        fmt.unwrap_or(default_clock_format(
+                            app.settings.clock_seconds,
+                            app.settings.clock_24h,
+                        ))
+                    };
                     let text = victoria_common::config::render_template(f, |k| {
                         clock_value(&now, k, app.settings.clock_24h)
                     });
@@ -616,19 +535,21 @@ pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
                         .lock()
                         .map(|s| (s.len(), s.dnd))
                         .unwrap_or((0, false));
-                    let icon = if dnd { "\u{f1f6}" } else { "\u{f0f3}" };
+                    let icon = if dnd { "\u{f009b}" } else { "\u{f009a}" };
                     let text = if n > 0 {
                         format!("{icon} {n}")
                     } else {
                         icon.to_owned()
                     };
-                    Some(text_chip(
-                        chip,
-                        text,
-                        if dnd { dim } else { p.fg },
-                        Some(Hit::Dnd),
-                        false,
-                    ))
+                    (dnd || n > 0).then(|| {
+                        text_chip(
+                            chip,
+                            text,
+                            if dnd { dim } else { p.fg },
+                            Some(Hit::Dnd),
+                            false,
+                        )
+                    })
                 }
                 Module::Tray => {
                     let items: Vec<_> = app
@@ -649,7 +570,7 @@ pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
                 }
                 Module::ControlCenter => Some(text_chip(
                     chip,
-                    "\u{f0493}".into(),
+                    "\u{f1de}".into(),
                     p.fg,
                     Some(Hit::Script("control", "")),
                     false,
@@ -711,6 +632,8 @@ pub struct BarSurface {
     views: Vec<(ChipView, f64, f64, bool)>,
     hits: HitMap<Hit>,
     palette_hash: u64,
+    /// Left click on the clock shows the date instead of the time.
+    pub alt_clock: bool,
 }
 
 impl BarSurface {
@@ -756,6 +679,7 @@ fn create_bar(app: &mut App, output: wl_output::WlOutput) {
         views: Vec::new(),
         hits: HitMap::default(),
         palette_hash: 0,
+        alt_clock: false,
     });
     update_inhibitors(app);
 }
@@ -939,34 +863,53 @@ fn paint_chip(
         ChipKind::Tags(tags) => {
             for (k, (idx, look)) in tags.iter().enumerate() {
                 let cx = x as f32 + k as f32 * TAG_CELL as f32;
-                let (bgc, fgc) = match look {
-                    TagLook::Active => (Some(p.accent.color(0.9)), p.bg),
-                    TagLook::Urgent => (Some(p.urgent.color(0.9)), p.bg),
-                    TagLook::Occupied => (None, p.fg),
-                    TagLook::Empty => (None, p.fg.mix(p.bg, 0.6)),
+                // Four unmistakable states on any palette (pure black too):
+                // filled accent pill, filled urgent pill, full-fg number with
+                // an accent dot (has windows) and a faint number (empty).
+                let (pill, fgc, bold) = match look {
+                    TagLook::Active => (Some(p.accent.color(1.0)), p.bg.color(1.0), true),
+                    TagLook::Urgent => (Some(p.urgent.color(1.0)), p.bg.color(1.0), true),
+                    TagLook::Occupied => (None, p.fg.color(1.0), true),
+                    TagLook::Empty => (None, p.fg.color(0.35), false),
                 };
-                if let Some(c) = bgc {
+                if let Some(c) = pill {
                     canvas.fill_rounded(
                         (cx + 2.0) * s,
-                        5.0 * s,
+                        4.0 * s,
                         (TAG_CELL as f32 - 4.0) * s,
-                        (h - 10.0) * s,
-                        5.0 * s,
+                        (h - 8.0) * s,
+                        (h - 8.0) / 2.0 * s,
                         c,
                     );
                 }
                 let label = idx.to_string();
-                let shaped = text.shape(&label, FONT_PX * s, *look == TagLook::Active);
+                let shaped = text.shape(&label, FONT_PX * s, bold);
                 let tx = cx * s + ((TAG_CELL as f32 * s) - shaped.width) / 2.0;
-                let ty = (h * s - shaped.height) / 2.0;
+                let ty = (h * s - shaped.height) / 2.0
+                    - if *look == TagLook::Occupied {
+                        2.0 * s
+                    } else {
+                        0.0
+                    };
                 text.draw(
                     &mut canvas.pixmap,
                     canvas.region,
                     &shaped,
                     tx.round(),
                     ty.round(),
-                    fgc.color(1.0),
+                    fgc,
                 );
+                if *look == TagLook::Occupied {
+                    let dot = 4.0;
+                    canvas.fill_rounded(
+                        (cx + (TAG_CELL as f32 - dot) / 2.0) * s,
+                        (h - 7.5) * s,
+                        dot * s,
+                        dot * s,
+                        dot / 2.0 * s,
+                        p.accent.color(1.0),
+                    );
+                }
             }
         }
         ChipKind::Tray(items) => {
@@ -1045,11 +988,13 @@ fn draw_icon(
 
 fn bar_click(app: &mut App, hit: Hit, button: Button, x: f64, y: f64, output: &str) {
     use victoria_common::ipc::PanelKind;
+    // Same mapping as the Quickshell bar: left acts, right opens the panel.
     let panel = match &hit {
         Hit::Script("control", _) => Some((PanelKind::Control, None)),
-        Hit::Calendar => Some((PanelKind::Calendar, None)),
-        Hit::Audio(t) if button == Button::Left => Some((PanelKind::Mixer, Some(t.as_str()))),
-        Hit::Media if button == Button::Left => Some((PanelKind::Media, None)),
+        Hit::Dnd if button == Button::Left => Some((PanelKind::Control, None)),
+        Hit::Calendar if button == Button::Right => Some((PanelKind::Calendar, None)),
+        Hit::Audio(t) if button == Button::Right => Some((PanelKind::Mixer, Some(t.as_str()))),
+        Hit::Media if button == Button::Right => Some((PanelKind::Media, None)),
         Hit::Tray(id)
             if button == Button::Right
                 || app
@@ -1086,19 +1031,20 @@ fn bar_click(app: &mut App, hit: Hit, button: Button, x: f64, y: f64, output: &s
             let script = victoria_common::paths::scripts_dir().join("victoria-action.sh");
             let _ = crate::spawn_argv(app, &[script.to_string_lossy().into_owned(), action.into()]);
         }
-        Hit::Calendar => {
-            let script = victoria_common::paths::scripts_dir().join("calendar.sh");
-            let _ = crate::spawn_argv(app, &[script.to_string_lossy().into_owned()]);
-        }
-        Hit::Audio(target) => match button {
+        Hit::Calendar => match button {
             Button::Left => {
-                let script = victoria_common::paths::scripts_dir().join("victoria-action.sh");
-                let _ = crate::spawn_argv(
-                    app,
-                    &[script.to_string_lossy().into_owned(), "mixer".into()],
-                );
+                if let Some(b) = app.bars.iter_mut().find(|b| b.name == output) {
+                    b.alt_clock = !b.alt_clock;
+                }
+                app.bar_changed();
             }
             _ => {
+                let script = victoria_common::paths::scripts_dir().join("calendar.sh");
+                let _ = crate::spawn_argv(app, &[script.to_string_lossy().into_owned()]);
+            }
+        },
+        Hit::Audio(target) => match button {
+            Button::Left => {
                 let muted = match target {
                     AudioTarget::Sink => app.audio.state.default_sink().map(|d| d.mute),
                     _ => app.audio.state.default_source().map(|d| d.mute),
@@ -1107,10 +1053,16 @@ fn bar_click(app: &mut App, hit: Hit, button: Button, x: f64, y: f64, output: &s
                     app.audio_internal(|a, r| a.set_mute(target, AudioId::Default, !m, r));
                 }
             }
+            _ => {
+                let script = victoria_common::paths::scripts_dir().join("victoria-action.sh");
+                let _ = crate::spawn_argv(
+                    app,
+                    &[script.to_string_lossy().into_owned(), "mixer".into()],
+                );
+            }
         },
         Hit::Media => {
             let action = match button {
-                Button::Right => MediaAction::Next,
                 Button::Middle => MediaAction::Previous,
                 _ => MediaAction::PlayPause,
             };
@@ -1142,6 +1094,13 @@ fn bar_click(app: &mut App, hit: Hit, button: Button, x: f64, y: f64, output: &s
     }
 }
 
+/// One wheel step changes the volume by 2 %.
+pub const VOLUME_STEP: f64 = 0.02;
+
+pub fn stepped_volume(volume: f64, steps: i32) -> f64 {
+    (volume - steps as f64 * VOLUME_STEP).clamp(0.0, 1.0)
+}
+
 fn bar_scroll(app: &mut App, hit: Hit, steps: i32) {
     match hit {
         Hit::Audio(target) => {
@@ -1150,7 +1109,7 @@ fn bar_scroll(app: &mut App, hit: Hit, steps: i32) {
                 _ => app.audio.state.default_source(),
             };
             if let Some(d) = dev {
-                let v = (d.volume - steps as f64 * 0.05).clamp(0.0, 1.0);
+                let v = stepped_volume(d.volume, steps);
                 app.audio_internal(|a, r| a.set_volume(target, AudioId::Default, v, r));
             }
         }
@@ -1776,12 +1735,17 @@ mod tests {
         let p = Palette::parse(css, "wallpaper", "#B9413E");
         assert_eq!(p.bg, Rgb(0x10, 0x10, 0x10));
         assert_eq!(p.urgent, Rgb(0xaa, 0, 0));
-        assert_eq!(
-            p.accent,
-            Rgb(0xb1, 0x8a, 0xa6).mix(Rgb(255, 255, 255), 0.15)
-        );
+        assert_eq!(p.accent, Rgb(0xb1, 0x8a, 0xa6).lighter(1.6));
         let fixed = Palette::parse(css, "fixed", "#B9413E");
         assert_eq!(fixed.accent, Rgb(0xb9, 0x41, 0x3e));
+    }
+
+    #[test]
+    fn volume_step_clamped() {
+        assert!((stepped_volume(0.5, -1) - 0.52).abs() < 1e-9);
+        assert!((stepped_volume(0.5, 1) - 0.48).abs() < 1e-9);
+        assert_eq!(stepped_volume(0.99, -3), 1.0);
+        assert_eq!(stepped_volume(0.01, 2), 0.0);
     }
 
     #[test]

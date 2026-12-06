@@ -8,6 +8,7 @@
 //! graph holds exactly one copy of each.
 
 pub mod input;
+pub mod palette;
 pub mod shm;
 pub mod surface;
 pub mod text;

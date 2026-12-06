@@ -1,4 +1,4 @@
-use crate::{Action, Cell, Model, Rows};
+use crate::{Action, Cell, Kind, Model, Rows};
 use chrono::{Datelike, Duration, Local, NaiveDate};
 
 pub fn today() -> NaiveDate {
@@ -21,32 +21,24 @@ fn grid(date: NaiveDate, sunday: bool) -> impl Iterator<Item = NaiveDate> {
     (0..42).map(move |i| start + Duration::days(i))
 }
 pub fn rows(m: &Model, rows: &mut Rows) {
-    if m.weather_enabled() {
-        let w = &m.data["weather"];
-        rows.info(format!(
-            "{}   {}",
-            m.string("quick", "weatherCity"),
-            w["text"]
-                .as_str()
-                .or(w["error"].as_str())
-                .unwrap_or("Updating…")
-        ));
-    }
     let d = m.month;
     let sunday = m.settings()["date_format"] == "mdy";
-    let mut month_label = Cell::label(d.format("%B %Y").to_string());
-    month_label.wide = true;
     rows.push(vec![
-        Cell::button("‹", Action::Month(-1)),
-        month_label,
-        Cell::button("›", Action::Month(1)),
+        Cell::icon("\u{f0141}", Action::Month(-1)),
+        Cell::button(d.format("%B %Y").to_string(), Action::Today).kind(Kind::Month),
+        Cell::icon("\u{f0142}", Action::Month(1)),
     ]);
     let names = if sunday {
         ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
     } else {
         ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
     };
-    rows.push(names.into_iter().map(Cell::label).collect());
+    rows.push(
+        names
+            .into_iter()
+            .map(|n| Cell::label(n).kind(Kind::Day(true)))
+            .collect(),
+    );
     let dates: Vec<_> = grid(d, sunday).collect();
     for week in dates.chunks(7) {
         if week.iter().all(|x| x.month() != d.month()) {
@@ -59,14 +51,33 @@ pub fn rows(m: &Model, rows: &mut Rows) {
                         x.day().to_string()
                     } else {
                         String::new()
-                    });
+                    })
+                    .kind(Kind::Day(false));
                     c.active = *x == today();
                     c
                 })
                 .collect(),
         );
     }
-    rows.button("Today", Action::Today);
+    if m.weather_enabled() {
+        let w = &m.data["weather"];
+        rows.section("Weather");
+        rows.push(vec![Cell::label(m.string("quick", "weatherCity")).kind(
+            Kind::Item {
+                icon: "\u{f0599}".into(),
+                sub: w["text"]
+                    .as_str()
+                    .or(w["error"].as_str())
+                    .unwrap_or("Updating…")
+                    .into(),
+            },
+        )]);
+    }
+    if d != month(today(), 0) {
+        rows.push(vec![Cell::button("Today", Action::Today)
+            .kind(Kind::Chip("\u{f00f6}".into()))
+            .fixed(96.)]);
+    }
 }
 #[cfg(test)]
 mod tests {

@@ -62,6 +62,7 @@ case "$1" in
     watch)
         case "$2" in
             all-monitors) python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), separators=(",", ":")))' "$MMSG_FIX/monitors.json" ;;
+            all-tags) python3 -c 'import json,sys; m=json.load(open(sys.argv[1]))["monitors"]; print(json.dumps({"all_tags": [{"monitor": x["name"], "tags": x["tags"]} for x in m]}, separators=(",", ":")))' "$MMSG_FIX/monitors.json" ;;
             all-clients)
                 # Initial snapshot, then a new tiled PiP window (id 70) appears.
                 python3 -c '
@@ -160,13 +161,13 @@ check "headless" true "$(jq_py 'd["headless"]' <<<"$S")"
 check "notifications name owned" true "$(jq_py 'd["notifications"]["owned"]' <<<"$S")"
 sleep 0.5
 S=$("$CTL" status --json)
-check "exactly 2 mmsg watch streams" 2 "$(jq_py 'd["mango"]["streams"]' <<<"$S")"
-check "watch processes" 2 "$(grep -c '^watch ' "$MMSG_LOG")"
+check "exactly 3 mmsg watch streams" 3 "$(jq_py 'd["mango"]["streams"]' <<<"$S")"
+check "watch processes" 3 "$(grep -c '^watch ' "$MMSG_LOG")"
 check "PiP already floating/overlay/global: no dispatch" no "$(grep -q 'client,63' "$MMSG_LOG" && echo yes || echo no)"
 check "new tiled PiP: float, overlay, global, resize" 4 "$(grep -cE '^dispatch (togglefloating|toggleoverlay|toggleglobal|resizewin,560,315) client,70$' "$MMSG_LOG")"
 check "new tiled PiP: bottom-right of DP-1" yes "$(grep -qE '^dispatch movewin,[0-9-]+,[0-9-]+ client,70$' "$MMSG_LOG" && echo yes || echo no)"
 check "OAuth popup (pre-existing 61) not floated" no "$(grep -q 'client,61' "$MMSG_LOG" && echo yes || echo no)"
-check "children: only the 2 streams (zero-fork telemetry)" 2 "$(jq_py 'd["children"]' <<<"$S")"
+check "children: only the 3 streams (zero-fork telemetry)" 3 "$(jq_py 'd["children"]' <<<"$S")"
 check "CAVA off without a visible bar" false "$(jq_py 'd["collectors"]["cava"]["active"]' <<<"$S")"
 check "weather off (weatherOn with empty city)" false "$(jq_py 'd["collectors"]["weather"]["active"]' <<<"$S")"
 check "v1 quick normalised (weatherOn false)" false "$("$CTL" get quick | jq_py 'd["quick"]["weatherOn"]')"

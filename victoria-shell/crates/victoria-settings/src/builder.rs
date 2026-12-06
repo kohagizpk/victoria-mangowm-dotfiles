@@ -71,7 +71,7 @@ pub fn icon(m: Module) -> &'static str {
         Module::Cpu => "\u{f4bc}",
         Module::Memory => "\u{efc5}",
         Module::Temperature => "\u{f2c9}",
-        Module::Network => "\u{f1eb}",
+        Module::Network => "\u{f0928}",
         Module::Battery => "\u{f0079}",
         Module::Keyboard => "\u{f030c}",
         Module::Mpris => "\u{f04b}",
@@ -79,10 +79,10 @@ pub fn icon(m: Module) -> &'static str {
         Module::Clock => "\u{f017}",
         Module::Weather => "\u{f0599}",
         Module::Recording => "\u{f03d}",
-        Module::Notifications => "\u{f0f3}",
+        Module::Notifications => "\u{f009a}",
         Module::Focus => "\u{f2d0}",
         Module::Tray => "\u{f00a}",
-        Module::ControlCenter => "\u{f0493}",
+        Module::ControlCenter => "\u{f1de}",
         Module::Settings => "\u{f013}",
         Module::Power => "\u{f011}",
         Module::Separator => "│",
@@ -593,7 +593,7 @@ mod tests {
         b.op(&mut s, Op::ToZone(Zone::Right));
         assert_eq!(ids(&s.bar_layout, Zone::Right).last(), Some(&"cpu"));
         b.op(&mut s, Op::Up);
-        assert_eq!(ids(&s.bar_layout, Zone::Right)[7], "cpu");
+        assert_eq!(ids(&s.bar_layout, Zone::Right)[8], "cpu");
         assert!(find(&s.bar_layout, "cpu").is_some_and(|(z, _)| z == Zone::Right));
         assert!(victoria_common::config::validate_settings(&s.to_value()).is_empty());
     }

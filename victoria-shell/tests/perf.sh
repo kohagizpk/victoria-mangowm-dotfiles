@@ -85,7 +85,7 @@ budget "idle CPU % (${IDLE}s)" "$(python3 -c "print(round(($c1-$c0)/$hz/$IDLE*10
 budget "RSS (KiB)" "$(awk '/^VmRSS/{print $2}' "/proc/$DPID/status")" "$RSS_MAX_KIB"
 budget "threads" "$(awk '/^Threads/{print $2}' "/proc/$DPID/status")" "$THREADS_MAX"
 budget "open fds" "$(find "/proc/$DPID/fd" -mindepth 1 | wc -l)" "$FDS_MAX"
-budget "children (streams only)" "$(pgrep -P "$DPID" | wc -l)" 2
+budget "children (streams only)" "$(pgrep -P "$DPID" | wc -l)" 3
 
 # Request latency over one connection (200 status round trips).
 p95=$(python3 - "$SOCK" <<'EOF'

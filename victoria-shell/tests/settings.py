@@ -28,7 +28,7 @@ from panels import Client, terminate, until  # noqa: E402
 TABS = ("profile", "appearance", "bar", "notifications", "input", "idle", "setup", "shortcuts", "health")
 
 
-def stage_config(target, home):
+def stage_config(target, home, palette=None):
     """The runtime tree the installer would deploy, without touching HOME."""
     code = ("import sys; sys.path.insert(0, sys.argv[1]); import deploy; "
             "deploy.stage(sys.argv[2], config_only=False, include_local=False)")
@@ -42,6 +42,8 @@ def stage_config(target, home):
     hook = target / "scripts/wallust-reload.sh"
     hook.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$VICTORIA_TEST_LOG/wallust.log"\n')
     hook.chmod(0o755)
+    if palette:
+        shutil.copy(palette, target / "waybar/colors.css")
     (target / ".gitignore").write_text("local/\n__pycache__/\n")
     git = ["git", "-C", str(target), "-c", "user.name=t", "-c", "user.email=t@localhost"]
     subprocess.run(git + ["init", "-q"], check=True)
@@ -73,7 +75,7 @@ def run(args, root, stack):
         p.mkdir(mode=0o700)
     env.update({k: str(p) for k, p in dirs.items()})
     config_root = root / "mango"
-    stage_config(config_root, dirs["HOME"])
+    stage_config(config_root, dirs["HOME"], args.palette)
     logs = root / "logs"
     logs.mkdir()
     shutil.copy(ROOT / "fixtures/quick-v1.json", dirs["VICTORIA_STATE_DIR"] / "quick.json")
@@ -312,6 +314,7 @@ if __name__ == "__main__":
     parser.add_argument("--private-bus", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bin", default=str(ROOT / "target/release"))
     parser.add_argument("--screens", type=Path)
+    parser.add_argument("--palette", type=Path, help="waybar-colors.css used as the Wallust palette")
     parser.add_argument("--perf", action="store_true")
     parser.add_argument("--timings", type=Path)
     args = parser.parse_args()

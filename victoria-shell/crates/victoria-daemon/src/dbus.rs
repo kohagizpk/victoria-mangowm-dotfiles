@@ -10,6 +10,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use victoria_common::ipc::ErrorBody;
 
 use crate::media::{MediaCmd, Mpris, Player};
+use crate::nm::{NetCmd, NetName, Nm};
 use crate::notify::{NotifyCmd, SharedStore};
 use crate::server::Responder;
 use crate::session::{Logind, SessionCmd, SessionEvent};
@@ -21,6 +22,7 @@ pub enum DbusCmd {
     Tray(TrayCmd),
     Media(MediaCmd),
     Session(SessionCmd),
+    Net(NetCmd),
     Shutdown,
 }
 
@@ -34,6 +36,8 @@ pub enum DbusEvent {
     Media(Vec<Player>),
     Tray(Vec<TrayItem>),
     Session(SessionEvent),
+    /// NetworkManager's connection for an interface (None: unknown/no NM).
+    NetName(String, Option<NetName>),
     Reply(Responder, Result<Value, ErrorBody>),
 }
 
@@ -82,12 +86,14 @@ impl DbusHandle {
                     let mut mpris = Mpris::default();
                     let mut tray = Tray::default();
                     let mut logind = Logind::default();
+                    let mut nm = Nm::default();
                     while let Some(cmd) = rx.recv().await {
                         match cmd {
                             DbusCmd::Notify(c) => crate::notify::handle(&conn, c).await,
                             DbusCmd::Media(c) => mpris.handle(&conn, c, &events).await,
                             DbusCmd::Tray(c) => tray.handle(&conn, c, &events).await,
                             DbusCmd::Session(c) => logind.handle(c, &events).await,
+                            DbusCmd::Net(c) => nm.handle(c, &events).await,
                             DbusCmd::Shutdown => break,
                         }
                     }

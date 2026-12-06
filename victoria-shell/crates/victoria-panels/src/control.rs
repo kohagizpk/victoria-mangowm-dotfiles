@@ -1,4 +1,4 @@
-use crate::{Action, Cell, Model, Rows, Sender, Slider, Update};
+use crate::{Action, Cell, Kind, Model, Rows, Sender, Slider, Update};
 use chrono::Local;
 use serde_json::{json, Value};
 use std::{
@@ -212,134 +212,326 @@ pub fn profile(value: &str) -> Result<()> {
     Proxy::new(&conn, PPD, PP_PATH, PPD)?.set_property("ActiveProfile", value)?;
     Ok(())
 }
+/// What the Control Center tiles show besides the daemon's quick state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    /// NetworkManager's primary connection: (name, wireless).
+    pub network: Option<(String, bool)>,
+    /// Some(powered) when a Bluetooth adapter exists.
+    pub bluetooth: Option<bool>,
+    pub performance: bool,
+    pub focus: bool,
+}
+fn primary_connection(conn: &Connection) -> Option<(String, bool)> {
+    let root = Proxy::new(conn, NM, ROOT, NM).ok()?;
+    let active: OwnedObjectPath = root.get_property("PrimaryConnection").ok()?;
+    if active.as_str() == "/" {
+        return None;
+    }
+    let p = Proxy::new(
+        conn,
+        NM,
+        active.as_str(),
+        "org.freedesktop.NetworkManager.Connection.Active",
+    )
+    .ok()?;
+    let id: String = p.get_property("Id").ok()?;
+    let kind: String = p.get_property("Type").unwrap_or_default();
+    Some((id, kind.contains("wireless")))
+}
+fn bluetooth_powered(conn: &Connection) -> Option<bool> {
+    let mut found = None;
+    for (_, ifaces) in objects(conn).ok()? {
+        if let Some((_, p)) = ifaces
+            .iter()
+            .find(|(k, _)| k.as_str() == "org.bluez.Adapter1")
+        {
+            let on = p.get("Powered").and_then(|v| bool::try_from(v).ok()) == Some(true);
+            found = Some(found.unwrap_or(false) || on);
+        }
+    }
+    found
+}
+fn state_file(name: &str) -> std::path::PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join(".local/state")
+        })
+        .join("victoria")
+        .join(name)
+}
+/// One-shot status read (system bus + two small files), off the UI thread.
+pub fn status() -> Status {
+    let conn = system().ok();
+    let performance =
+        std::fs::read_to_string(victoria_common::paths::local_dir().join("performance.conf"))
+            .is_ok_and(|t| t.lines().any(|l| l.trim() == "animations=0"));
+    Status {
+        network: conn.as_ref().and_then(primary_connection),
+        bluetooth: conn.as_ref().and_then(bluetooth_powered),
+        performance,
+        focus: state_file("focus.json").exists(),
+    }
+}
+fn capitalize(s: &str) -> String {
+    let s = s.replace('-', " ");
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+        .unwrap_or_default()
+}
+fn on_off(v: bool) -> String {
+    if v { "On" } else { "Off" }.into()
+}
+fn tile(title: &str, icon: &str, sub: String, action: Action, on: bool) -> Cell {
+    Cell::button(title, action)
+        .kind(Kind::Tile {
+            icon: icon.into(),
+            sub,
+            chevron: false,
+        })
+        .active(on)
+}
 pub fn rows(m: &Model, r: &mut Rows) {
     let quick = &m.data["quick"];
-    let mut user = Cell::label(std::env::var("USER").unwrap_or_else(|_| "Victoria".into()));
-    user.image = m.avatar.clone();
+    let user = std::env::var("USER").unwrap_or_else(|_| "Victoria".into());
     let date = Local::now()
         .format(if m.settings()["date_format"] == "mdy" {
-            "%b %d, %Y"
+            "%A, %B %-d"
         } else {
-            "%d %b %Y"
+            "%A, %-d %B"
         })
         .to_string();
-    r.push(vec![user, Cell::label(date)]);
+    let mut header = Cell::label(user).kind(Kind::Header(date));
+    header.image = m.avatar.clone();
     r.push(vec![
-        Cell::button("  Settings", Action::Script("settings")),
-        Cell::button(
-            "Lock",
+        header,
+        Cell::icon("\u{f013}", Action::Script("settings")),
+        Cell::icon(
+            "\u{f033e}",
             Action::Rpc("session.action", json!({"action":"lock"}), true),
         ),
     ]);
+    // Wi-Fi and Bluetooth expand into a device list below their row.
+    let st = &m.status;
+    let mut pair = vec![];
     for kind in ["Wi-Fi", "Bluetooth"] {
-        let on = m.expanded == Some(kind);
-        r.push(vec![Cell::button(
-            format!("{}   {}", kind, if on { "⌄" } else { "›" }),
-            Action::Expand(kind),
-        )
-        .active(on)]);
-        if on {
-            if m.devices.is_empty() {
-                r.info(m.scan_status.as_deref().unwrap_or("Searching…"));
+        let open = m.expanded == Some(kind);
+        let (icon, sub, on) = if kind == "Wi-Fi" {
+            match &st.network {
+                Some((name, true)) => ("\u{f05a9}", name.clone(), true),
+                Some((name, false)) => ("\u{f0200}", format!("Wired · {name}"), true),
+                None => ("\u{f05aa}", "Disconnected".into(), false),
             }
-            for d in &m.devices {
-                r.button(&d.label, Action::Connect(kind, d.clone()));
+        } else {
+            match st.bluetooth {
+                Some(true) => ("\u{f00af}", "On".into(), true),
+                Some(false) => ("\u{f00b2}", "Off".into(), false),
+                None => ("\u{f00b2}", "Unavailable".into(), false),
             }
-        }
-    }
-    let toggle = |label, key: &'static str| {
-        Cell::button(
-            label,
-            Action::Rpc(
-                "quick.set",
-                json!({"key":key,"value":quick[key]!=true}),
-                false,
-            ),
-        )
-        .active(quick[key] == true)
-    };
-    r.push(vec![
-        toggle("Do not disturb", "dnd"),
-        toggle("Night light", "nightLight"),
-        toggle("Keep awake", "caffeine"),
-    ]);
-    if quick["nightLight"] == true {
-        let k = quick["nightTemp"].as_u64().unwrap_or(3800);
-        r.push(vec![Cell::slider(
-            format!("Temperature   {k} K"),
-            (k as f64 - 2500.) / 3500.,
-            Slider::Temperature,
-        )]);
-    }
-    r.push(vec![
-        Cell::button("Performance", Action::Script("performance")),
-        Cell::button("Focus", Action::Script("focus")),
-    ]);
-    if let Some((active, profiles)) = &m.profiles {
-        r.push(
-            profiles
-                .iter()
-                .map(|p| Cell::button(p, Action::Profile(p.clone())).active(p == active))
-                .collect(),
+        };
+        pair.push(
+            Cell::button(kind, Action::Expand(kind))
+                .kind(Kind::Tile {
+                    icon: icon.into(),
+                    sub,
+                    chevron: true,
+                })
+                .active(on || open),
         );
     }
-    for (target, key, label) in [
-        ("sink", "sinks", "Output"),
-        ("source", "sources", "Microphone"),
+    r.push(pair);
+    if let Some(kind) = m.expanded {
+        if m.devices.is_empty() {
+            r.info(m.scan_status.as_deref().unwrap_or("Searching…"));
+        }
+        let icon = if kind == "Wi-Fi" {
+            "\u{f05a9}"
+        } else {
+            "\u{f00af}"
+        };
+        for d in &m.devices {
+            let sub = if kind == "Bluetooth" {
+                d.extra.clone()
+            } else {
+                String::new()
+            };
+            r.push(vec![Cell::button(
+                &d.label,
+                Action::Connect(kind, d.clone()),
+            )
+            .kind(Kind::Item {
+                icon: icon.into(),
+                sub,
+            })]);
+        }
+    }
+    let toggle = |title, icon, key: &'static str| {
+        let on = quick[key] == true;
+        tile(
+            title,
+            icon,
+            on_off(on),
+            Action::Rpc("quick.set", json!({"key":key,"value":!on}), false),
+            on,
+        )
+    };
+    let night = quick["nightLight"] == true;
+    let k = quick["nightTemp"].as_u64().unwrap_or(3800);
+    r.push(vec![
+        toggle("Do not disturb", "\u{f009b}", "dnd"),
+        tile(
+            "Night light",
+            "\u{f0594}",
+            if night {
+                format!("{k} K")
+            } else {
+                "Off".into()
+            },
+            Action::Rpc(
+                "quick.set",
+                json!({"key":"nightLight","value":!night}),
+                false,
+            ),
+            night,
+        ),
+    ]);
+    if night {
+        r.push(vec![Cell::slider(
+            "Temperature".into(),
+            (k as f64 - 2500.) / 3500.,
+            Slider::Temperature,
+        )
+        .kind(Kind::Volume {
+            sub: "Night light".into(),
+            value: format!("{k} K"),
+        })]);
+    }
+    r.push(vec![
+        toggle("Keep awake", "\u{f0176}", "caffeine"),
+        tile(
+            "Performance",
+            "\u{f0e7}",
+            if st.performance {
+                "Effects disabled".into()
+            } else {
+                "Off".into()
+            },
+            Action::Script("performance"),
+            st.performance,
+        ),
+    ]);
+    let (profile, has_profiles) = match &m.profiles {
+        Some((active, list)) if !list.is_empty() => (capitalize(active), true),
+        _ => ("Unavailable".into(), false),
+    };
+    r.push(vec![
+        tile(
+            "Power profile",
+            "\u{f0e4}",
+            profile,
+            if has_profiles {
+                Action::NextProfile
+            } else {
+                Action::None
+            },
+            m.profiles.as_ref().is_some_and(|(a, _)| a == "performance"),
+        ),
+        tile(
+            "Focus mode",
+            "\u{f186}",
+            on_off(st.focus),
+            Action::Script("focus"),
+            st.focus,
+        ),
+    ]);
+    // Notifications.
+    let entries = m.data["notifications"].as_array();
+    let empty = entries.map_or(true, Vec::is_empty);
+    if empty {
+        r.section("Notifications");
+        r.info("You're all caught up.");
+    } else {
+        r.push(vec![
+            Cell::section("Notifications"),
+            Cell::button("Clear all", Action::ClearNotifications)
+                .kind(Kind::Chip("\u{f0b89}".into()))
+                .fixed(112.),
+        ]);
+    }
+    for n in entries.into_iter().flatten().rev().take(6) {
+        let id = &n["id"];
+        let title = n["summary"].as_str().unwrap_or("Notification");
+        let body = n["body"].as_str().unwrap_or("").to_owned();
+        let default = n["actions"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|a| a["key"] == "default"));
+        let action = if default {
+            Action::Rpc(
+                "notification.action",
+                json!({"id":id,"key":"default"}),
+                true,
+            )
+        } else {
+            Action::None
+        };
+        r.push(vec![
+            Cell::button(title, action).kind(Kind::Note(body)),
+            Cell::icon(
+                "\u{f0156}",
+                Action::Rpc("notification.close", json!({"id":id}), false),
+            ),
+        ]);
+    }
+    // Sound.
+    r.section("Sound");
+    for (target, key, label, on, off) in [
+        ("sink", "sinks", "Output", "\u{f057e}", "\u{f075f}"),
+        ("source", "sources", "Microphone", "\u{f036c}", "\u{f036d}"),
     ] {
         let dev = m.data["audio"][key]
             .as_array()
             .and_then(|v| v.iter().find(|d| d["default"] == true));
         let v = dev.and_then(|d| d["volume"].as_f64()).unwrap_or(0.);
+        let muted = dev.is_some_and(|d| d["mute"] == true);
+        let name = dev
+            .and_then(|d| d["description"].as_str().filter(|s| !s.is_empty()))
+            .unwrap_or(label);
         r.push(vec![
-            crate::mixer::volume(label, target, Value::from("default"), v),
             Cell::button(
-                "Open mixer",
+                if muted { off } else { on },
                 Action::Rpc(
-                    "panel.open",
-                    json!({"kind":"mixer","view":target,"seat":m.seat,"output":m.output}),
-                    true,
-                ),
-            ),
-        ]);
-    }
-    crate::media::rows(m, r, true);
-    crate::capture::rows(m, r);
-    r.info("Notifications");
-    let entries = m.data["notifications"].as_array();
-    if entries.map_or(true, Vec::is_empty) {
-        r.info("No recent notifications");
-    } else {
-        r.button("Clear all", Action::ClearNotifications);
-    }
-    for n in entries.into_iter().flatten().rev() {
-        let id = &n["id"];
-        let title = n["summary"].as_str().unwrap_or("Notification");
-        let default = n["actions"]
-            .as_array()
-            .is_some_and(|v| v.iter().any(|a| a["key"] == "default"));
-        let mut c = if default {
-            Cell::button(
-                title,
-                Action::Rpc(
-                    "notification.action",
-                    json!({"id":id,"key":"default"}),
-                    true,
+                    "audio.mute",
+                    json!({"target":target,"id":"default","on":!muted}),
+                    false,
                 ),
             )
-        } else {
-            Cell::label(title)
-        };
-        c.wide = true;
-        r.push(vec![
-            c,
-            Cell::button(
-                "×",
-                Action::Rpc("notification.close", json!({"id":id}), false),
-            ),
+            .kind(Kind::Badge(String::new()))
+            .fixed(40.)
+            .active(muted),
+            crate::mixer::volume(name, target, Value::from("default"), v).kind(Kind::Volume {
+                sub: label.into(),
+                value: format!("{:.0}%", v * 100.),
+            }),
         ]);
-        if let Some(body) = n["body"].as_str().filter(|s| !s.is_empty()) {
-            r.info(body);
-        }
     }
+    let open = |view: &str| {
+        Action::Rpc(
+            "panel.open",
+            json!({"kind":"mixer","view":view,"seat":m.seat,"output":m.output}),
+            true,
+        )
+    };
+    r.push(vec![
+        Cell::button("Mixer", open("sink"))
+            .kind(Kind::Chip("\u{f057e}".into()))
+            .fixed(96.),
+        Cell::button("Inputs", open("source"))
+            .kind(Kind::Chip("\u{f036c}".into()))
+            .fixed(96.),
+    ]);
+    crate::media::rows(m, r, true);
+    crate::capture::rows(m, r);
 }

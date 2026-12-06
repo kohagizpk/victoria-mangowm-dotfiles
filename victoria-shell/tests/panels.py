@@ -79,6 +79,9 @@ def run(args, root, stack):
     local = dirs["VICTORIA_CONFIG_ROOT"] / "local"
     local.mkdir()
     (local/"settings.json").write_text(json.dumps({"enable_mpris": True, "show_visualizer": False, "show_tray": True}))
+    if args.palette:
+        (local/"current").mkdir()
+        shutil.copy(args.palette, local/"current"/"waybar-colors.css")
     config = root / "mango.conf"
     signature = root / "mango-signature"
     export_signature = root / "mango-env"
@@ -193,14 +196,15 @@ def run(args, root, stack):
         assert not any(x=="scan" or x.startswith("start ") for x in scanlog())
         # Keep one virtual keyboard attached throughout. Unplugging the last
         # keyboard between presses is a genuine wl_keyboard.leave in Mango.
-        press("-k","Down","-k","Down","-k","Return","-s","500",
-              "-k","Return","-k","Down","-k","Return","-s","500","-k","Escape")
+        # Row 0 is the header; Wi-Fi and Bluetooth share the tile row below.
+        press("-k","Down","-k","Return","-s","500",
+              "-k","Return","-k","Right","-k","Return","-s","500","-k","Escape")
         assert "scan" in scanlog() and any(x.startswith("start ") for x in scanlog()), scanlog()
         until(lambda:not proc.exists(),"Escape and discovery cleanup")
         assert [x.split()[1] for x in scanlog() if x.startswith("start ")]==[x.split()[1] for x in scanlog() if x.startswith("stop ")]
         (root / "deny-scan").touch()
         proc = wait_open("control")
-        press("-k", "Down", "-k", "Down", "-k", "Return", "-s", "250", "-k", "Escape")
+        press("-k", "Down", "-k", "Return", "-s", "250", "-k", "Escape")
         until(lambda: not proc.exists(), "panel exit after scan denial")
         assert "scan denied" in scanlog()
         (root / "deny-scan").unlink()
@@ -423,6 +427,7 @@ if __name__ == "__main__":
     parser.add_argument("--private-bus", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--bin", default=str(ROOT/"target/release"))
     parser.add_argument("--screens", type=Path)
+    parser.add_argument("--palette", type=Path, help="waybar-colors.css used as the Wallust palette")
     parser.add_argument("--perf", action="store_true")
     parser.add_argument("--timings", type=Path, help="write per-opening monotonic timestamps")
     parser.add_argument("--hardware", action="store_true", help="exercise physical Wi-Fi and Bluetooth discovery")

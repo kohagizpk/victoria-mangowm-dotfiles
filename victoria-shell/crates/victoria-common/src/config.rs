@@ -211,7 +211,7 @@ impl Module {
             Module::Cpu => &["usage", "icon"],
             Module::Memory => &["used", "total", "percent", "icon"],
             Module::Temperature => &["celsius", "icon"],
-            Module::Network => &["ifname", "ipv4", "down", "up", "icon"],
+            Module::Network => &["name", "ifname", "ipv4", "down", "up", "icon"],
             Module::Battery => &["percent", "status", "icon"],
             Module::Audio | Module::Mic => &["volume", "icon"],
             Module::Mpris => &["artist", "title", "status", "player"],
@@ -397,10 +397,29 @@ impl BarLayout {
                 Mpris,
                 Cava,
                 Clock,
+                Notifications,
                 ControlCenter,
                 Power,
             ],
         )
+    }
+
+    /// The bar's own Control Center button and notification bell were not
+    /// Waybar modules: add them to the right zone (before `power`) when a
+    /// layout has neither chip at all. A chip the user disabled is kept.
+    pub fn ensure_shell_buttons(&mut self) {
+        for m in [Module::Notifications, Module::ControlCenter] {
+            if self.chips().any(|c| c.module == m) {
+                continue;
+            }
+            let chip = Chip::new(m.as_str().replace('_', "-"), m);
+            let at = self
+                .right
+                .iter()
+                .position(|c| c.module == Module::Power)
+                .unwrap_or(self.right.len());
+            self.right.insert(at, chip);
+        }
     }
 
     pub fn uses(&self, module: Module) -> bool {
@@ -1414,7 +1433,9 @@ pub fn migrate(
                         );
                         BarLayout::preset()
                     } else {
-                        BarLayout::from_modules(&lists[0], &lists[1], &lists[2])
+                        let mut l = BarLayout::from_modules(&lists[0], &lists[1], &lists[2]);
+                        l.ensure_shell_buttons();
+                        l
                     }
                 }
                 None => BarLayout::preset(),

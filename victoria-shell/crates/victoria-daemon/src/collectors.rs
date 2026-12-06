@@ -594,6 +594,9 @@ pub struct Telemetry {
     pub net: NetState,
     net_prev: Option<(String, u64, u64, Instant)>,
     pub net_rates: Option<(f64, f64)>,
+    /// NetworkManager connection of the primary interface (SSID/profile).
+    pub net_name: Option<crate::nm::NetName>,
+    net_asked: Option<(String, [u8; 4])>,
     pub battery: Option<(u8, String)>,
     pub cava: String,
     pub weather: Option<WeatherReading>,
@@ -855,6 +858,8 @@ fn stop(app: &mut App, r: Resource) {
             app.collectors.data.net = NetState::default();
             app.collectors.data.net_prev = None;
             app.collectors.data.net_rates = None;
+            app.collectors.data.net_name = None;
+            app.collectors.data.net_asked = None;
         }
         Resource::Battery => {
             if let Some(t) = app.collectors.uevent.take() {
@@ -927,6 +932,7 @@ fn start_netlink(app: &mut App, handle: &LoopHandle<'static, App>) {
                             }
                             app.collectors.data.net.apply(&ev);
                         }
+                        lookup_net_name(app);
                         app.bar_changed();
                     }
                     Err(rustix::io::Errno::AGAIN) => return Ok(PostAction::Continue),
@@ -937,6 +943,27 @@ fn start_netlink(app: &mut App, handle: &LoopHandle<'static, App>) {
             }
         })
         .ok();
+}
+
+/// Ask NetworkManager for the connection name when the primary link or its
+/// address changes (one D-Bus round trip, no fork, no polling).
+fn lookup_net_name(app: &mut App) {
+    let d = &mut app.collectors.data;
+    let primary = d.net.primary();
+    if primary == d.net_asked {
+        return;
+    }
+    d.net_asked = primary.clone();
+    match primary {
+        Some((iface, _)) => {
+            if d.net_name.as_ref().map(|n| &n.iface) != Some(&iface) {
+                d.net_name = None;
+            }
+            app.dbus
+                .send(crate::DbusCmd::Net(crate::nm::NetCmd::Lookup(iface)));
+        }
+        None => d.net_name = None,
+    }
 }
 
 fn start_battery(app: &mut App, handle: &LoopHandle<'static, App>) {

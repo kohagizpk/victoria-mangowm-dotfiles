@@ -1,4 +1,4 @@
-use crate::{Action, Model, Rows};
+use crate::{Action, Cell, Model, Rows};
 use bincode::Options;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -259,7 +259,11 @@ pub fn copy_result(value: &str) -> io::Result<()> {
 }
 pub fn rows(m: &Model, r: &mut Rows) {
     if let Some(n) = calculate(&m.query) {
-        r.button(format!("= {n}"), Action::Result(n));
+        r.push(vec![Cell::button(format!("= {n}"), Action::Result(n))
+            .kind(crate::Kind::Item {
+                icon: "\u{f00ec}".into(),
+                sub: "Copy result".into(),
+            })]);
     }
     let q = fold(&m.query);
     let mut ranks: Vec<_> = m
@@ -278,7 +282,11 @@ pub fn rows(m: &Model, r: &mut Rows) {
             .then_with(|| x.id.cmp(&y.id))
     });
     for (_, e) in ranks {
-        r.button(&e.name, Action::Launch(e.id.clone()));
+        r.push(vec![Cell::button(&e.name, Action::Launch(e.id.clone()))
+            .kind(crate::Kind::Item {
+                icon: "\u{f08c6}".into(),
+                sub: String::new(),
+            })]);
     }
     if r.is_empty() {
         r.info("No matching applications");

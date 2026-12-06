@@ -235,7 +235,15 @@ pub fn rows(m: &Model, rows: &mut Rows) {
         if !item.label.to_lowercase().contains(&m.query.to_lowercase()) {
             continue;
         }
-        let mut cell = Cell::button(&item.label, Action::Copy(item.id));
+        let mut cell = Cell::button(&item.label, Action::Copy(item.id)).kind(crate::Kind::Item {
+            icon: if item.binary {
+                "\u{f02e9}"
+            } else {
+                "\u{f0219}"
+            }
+            .into(),
+            sub: String::new(),
+        });
         cell.image = m.thumbs.get(&item.id).cloned();
         rows.push(vec![cell]);
     }
@@ -243,7 +251,12 @@ pub fn rows(m: &Model, rows: &mut Rows) {
         rows.info("No clipboard entries");
     }
     if !m.clips.is_empty() {
-        rows.button(m.confirm_label("Clear all"), Action::Wipe);
+        rows.push(vec![Cell::button(
+            m.confirm_label("Clear all"),
+            Action::Wipe,
+        )
+        .kind(crate::Kind::Chip("\u{f0b89}".into()))
+        .fixed(110.)]);
     }
 }
 #[cfg(test)]

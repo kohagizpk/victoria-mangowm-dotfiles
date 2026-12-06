@@ -64,13 +64,62 @@ enum Action {
     Wipe,
     Expand(&'static str),
     Connect(&'static str, control::Device),
-    Profile(String),
     ClearNotifications,
     Media(String, &'static str, Value),
     TrayOpen(String),
     Menu(i32, bool),
     Back,
     Adjust(Slider),
+    /// Cycle the power profile.
+    NextProfile,
+    Close,
+    Spawn(&'static str),
+}
+/// How a cell looks (the design system of `surface.rs`).
+#[derive(Debug, Clone, PartialEq)]
+enum Kind {
+    /// List row; without an action it is plain secondary text.
+    Plain,
+    /// Secondary text.
+    Text,
+    /// Micro section title (uppercase, spaced).
+    Section,
+    /// Avatar + name + subtitle.
+    Header(String),
+    /// Icon-only round button (label = glyph).
+    Icon,
+    /// Big quick-setting tile: badge icon, subtitle, chevron.
+    Tile {
+        icon: String,
+        sub: String,
+        chevron: bool,
+    },
+    /// Square icon badge (mute button of a volume row).
+    Badge(String),
+    /// Name, subtitle and value above a thin slider.
+    Volume { sub: String, value: String },
+    /// Compact text chip with an icon.
+    Chip(String),
+    /// 42×42 action square with a caption below.
+    Square(String),
+    /// Now-playing summary inside a media card (label = title).
+    Media(String),
+    /// Media transport button; `true` = filled accent.
+    Play(bool),
+    /// Notification card (label = summary).
+    Note(String),
+    /// Calendar day; `true` = weekday heading.
+    Day(bool),
+    /// Month title of the calendar.
+    Month,
+    /// List item with an icon badge and an optional subtitle.
+    Item { icon: String, sub: String },
+    /// Segmented tab.
+    Tab,
+    /// Artwork.
+    Cover,
+    /// Track title and artist, centred.
+    Track(String),
 }
 #[derive(Debug, Clone, PartialEq)]
 struct Cell {
@@ -79,8 +128,10 @@ struct Cell {
     active: bool,
     slider: Option<f64>,
     image: Option<String>,
-    cover: bool,
     wide: bool,
+    kind: Kind,
+    /// Fixed logical width; `None` shares the free width.
+    width: Option<f64>,
 }
 impl Cell {
     fn label(s: impl Into<String>) -> Self {
@@ -93,19 +144,43 @@ impl Cell {
             active: false,
             slider: None,
             image: None,
-            cover: false,
             wide: false,
+            kind: Kind::Plain,
+            width: None,
         }
     }
     fn active(mut self, v: bool) -> Self {
         self.active = v;
         self
     }
+    fn kind(mut self, k: Kind) -> Self {
+        self.kind = k;
+        self
+    }
+    fn fixed(mut self, w: f64) -> Self {
+        self.width = Some(w);
+        self
+    }
     fn slider(s: String, v: f64, action: Slider) -> Self {
         let mut c = Self::button(s, Action::Adjust(action));
         c.slider = Some(v.clamp(0., 1.));
         c.wide = true;
+        c.kind = Kind::Volume {
+            sub: String::new(),
+            value: String::new(),
+        };
         c
+    }
+    fn section(s: &str) -> Self {
+        Self::label(s).kind(Kind::Section)
+    }
+    fn icon(glyph: &str, action: Action) -> Self {
+        Self::button(glyph, action).kind(Kind::Icon).fixed(32.)
+    }
+    fn square(icon: &str, label: impl Into<String>, action: Action) -> Self {
+        Self::button(label, action)
+            .kind(Kind::Square(icon.into()))
+            .fixed(64.)
     }
 }
 #[derive(Default)]
@@ -123,10 +198,10 @@ impl DerefMut for Rows {
 }
 impl Rows {
     fn info(&mut self, s: impl Into<String>) {
-        self.push(vec![Cell::label(s)]);
+        self.push(vec![Cell::label(s).kind(Kind::Text)]);
     }
-    fn button(&mut self, s: impl Into<String>, a: Action) {
-        self.push(vec![Cell::button(s, a)]);
+    fn section(&mut self, s: &str) {
+        self.push(vec![Cell::section(s)]);
     }
 }
 enum Update {
@@ -138,6 +213,7 @@ enum Update {
     Image(String, Option<tiny_skia::Pixmap>),
     Profiles(Option<(String, Vec<String>)>),
     Devices(u64, std::result::Result<Vec<control::Device>, String>),
+    Status(control::Status),
     Position(String, i64),
     MenuChanged(String),
 }
@@ -165,6 +241,8 @@ struct Model {
     devices: Vec<control::Device>,
     scan_status: Option<String>,
     profiles: Option<(String, Vec<String>)>,
+    status: control::Status,
+    palette: victoria_ui::palette::Palette,
     menu: Vec<(i32, Value)>,
     menu_icons: HashMap<i32, String>,
     watch: Option<tokio::sync::oneshot::Sender<()>>,
@@ -177,6 +255,12 @@ struct Model {
 }
 impl Model {
     fn new(options: &Options, data: Value, rpc: Client, tx: Sender) -> Self {
+        let palette = victoria_ui::palette::Palette::load(
+            data["config"]["settings"]["color_mode"]
+                .as_str()
+                .unwrap_or("wallpaper"),
+            data["config"]["settings"]["accent"].as_str().unwrap_or(""),
+        );
         let apps = if options.kind == PanelKind::Launcher {
             launcher::cached()
         } else {
@@ -206,6 +290,8 @@ impl Model {
             devices: vec![],
             scan_status: None,
             profiles: None,
+            status: Default::default(),
+            palette,
             menu: vec![],
             menu_icons: Default::default(),
             watch: None,
@@ -224,7 +310,8 @@ impl Model {
             PanelKind::Launcher => "Applications",
             PanelKind::Clipboard => "Clipboard",
             PanelKind::Tray => "Tray menu",
-            PanelKind::Mixer => "Audio mixer",
+            PanelKind::Mixer if self.view == "source" => "Microphone",
+            PanelKind::Mixer => "Audio",
             _ => "Now playing",
         }
     }
@@ -263,7 +350,7 @@ impl Model {
             .confirm
             .is_some_and(|(s, t)| s == label && t.elapsed() < Duration::from_secs(4))
         {
-            "Again to confirm"
+            "Confirm?"
         } else {
             label
         }
@@ -393,6 +480,7 @@ impl Model {
                 let tx = self.tx.clone();
                 thread::spawn(move || {
                     let _ = tx.send(Update::Profiles(control::profiles()));
+                    let _ = tx.send(Update::Status(control::status()));
                 });
                 self.avatar = Some("avatar".into());
                 self.image("avatar".into(), || {
@@ -474,6 +562,7 @@ impl Model {
             }
             Update::Image(_, None) => {}
             Update::Profiles(v) => self.profiles = v,
+            Update::Status(v) => self.status = v,
             Update::Devices(g, r) if g == self.generation && self.expanded.is_some() => match r {
                 Ok(v) => {
                     self.devices = v;
@@ -576,9 +665,21 @@ impl Model {
                 control::connect(kind, &d)?;
                 self.exit = true;
             }
-            Action::Profile(s) => {
-                control::profile(&s)?;
-                self.profiles = control::profiles();
+            Action::NextProfile => {
+                if let Some((active, list)) = &self.profiles {
+                    if !list.is_empty() {
+                        let i = list.iter().position(|p| p == active).map_or(0, |i| i + 1);
+                        control::profile(&list[i % list.len()])?;
+                        self.profiles = control::profiles();
+                    }
+                }
+            }
+            Action::Close => self.exit = true,
+            Action::Spawn(script) => {
+                Command::new("bash")
+                    .arg(paths::scripts_dir().join(script))
+                    .spawn()?;
+                self.exit = true;
             }
             Action::ClearNotifications => {
                 for n in self.data["notifications"].as_array().into_iter().flatten() {

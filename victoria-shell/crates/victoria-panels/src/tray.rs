@@ -1,4 +1,4 @@
-use crate::{Action, Cell, Model, Rows};
+use crate::{Action, Cell, Kind, Model, Rows};
 use serde_json::{json, Value};
 pub fn item(m: &Model) -> Option<&Value> {
     m.data["tray"]
@@ -18,14 +18,18 @@ pub fn rows(m: &Model, r: &mut Rows) {
             .flatten()
             .filter(|i| i["menu"].is_string())
         {
-            r.button(
+            r.push(vec![Cell::button(
                 i["title"]
                     .as_str()
                     .filter(|s| !s.is_empty())
                     .or(i["service"].as_str())
                     .unwrap_or("Item"),
                 Action::TrayOpen(i["id"].as_str().unwrap_or("").into()),
-            );
+            )
+            .kind(Kind::Item {
+                icon: "\u{f05af}".into(),
+                sub: String::new(),
+            })]);
         }
         if r.is_empty() {
             r.info("No tray menus available");
@@ -37,7 +41,9 @@ pub fn rows(m: &Model, r: &mut Rows) {
         return;
     };
     if m.menu.len() > 1 {
-        r.button("‹  Back", Action::Back);
+        r.push(vec![Cell::button("Back", Action::Back)
+            .kind(Kind::Chip("\u{f0141}".into()))
+            .fixed(96.)]);
     }
     for child in node["children"].as_array().into_iter().flatten() {
         let props = &child["props"];
@@ -45,20 +51,18 @@ pub fn rows(m: &Model, r: &mut Rows) {
             continue;
         }
         if props["type"] == "separator" {
-            r.push(vec![Cell::label("─")]);
+            r.push(vec![Cell::label("").kind(Kind::Section)]);
             continue;
         }
         let id = child["id"].as_i64().unwrap_or(0) as i32;
         let sub = props["children-display"] == "submenu"
             || child["children"].as_array().is_some_and(|v| !v.is_empty());
+        let toggled = props["toggle-state"] == 1;
         let icon = match props["toggle-type"].as_str() {
-            Some("checkmark" | "radio") => {
-                if props["toggle-state"] == 1 {
-                    "✓  "
-                } else {
-                    "○  "
-                }
-            }
+            Some("checkmark") if toggled => "\u{f012c}",
+            Some("radio") if toggled => "\u{f043e}",
+            Some("checkmark" | "radio") => "\u{f0130}",
+            _ if sub => "\u{f0142}",
             _ => "",
         };
         let name = props["label"]
@@ -67,12 +71,16 @@ pub fn rows(m: &Model, r: &mut Rows) {
             .replace("__", "\0")
             .replace('_', "")
             .replace('\0', "_");
-        let label = format!("{icon}{name}{}", if sub { "   ›" } else { "" });
         let mut cell = if props["enabled"] == false {
-            Cell::label(label)
+            Cell::label(name)
         } else {
-            Cell::button(label, Action::Menu(id, sub))
-        };
+            Cell::button(name, Action::Menu(id, sub))
+        }
+        .kind(Kind::Item {
+            icon: icon.into(),
+            sub: String::new(),
+        })
+        .active(toggled && icon != "\u{f0142}");
         cell.image = m.menu_icons.get(&id).cloned();
         r.push(vec![cell]);
     }

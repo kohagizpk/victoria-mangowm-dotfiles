@@ -1,4 +1,4 @@
-use crate::{Action, Cell, Model, Rows, Slider};
+use crate::{Action, Cell, Kind, Model, Rows, Slider};
 use serde_json::{json, Value};
 use std::{
     io,
@@ -16,6 +16,9 @@ pub fn player(m: &Model) -> Option<&Value> {
         .or_else(|| list.iter().find(|p| p["bus"] == m.data["media"]["active"]))
         .or(list.first())
 }
+fn clock(us: i64) -> String {
+    format!("{}:{:02}", us / 60_000_000, us / 1_000_000 % 60)
+}
 pub fn rows(m: &Model, r: &mut Rows, mini: bool) {
     let Some(p) = player(m) else {
         if !mini {
@@ -24,90 +27,104 @@ pub fn rows(m: &Model, r: &mut Rows, mini: bool) {
         return;
     };
     let bus = p["bus"].as_str().unwrap_or("");
-    if !mini {
-        for entry in m.data["media"]["players"].as_array().into_iter().flatten() {
-            let name = entry["bus"].as_str().unwrap_or("");
-            let label = entry["identity"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or(name);
-            r.push(vec![
-                Cell::button(label, Action::View(name.into())).active(name == bus)
-            ]);
-        }
-        if let Some(path) = m
-            .art
-            .as_ref()
-            .filter(|(key, _)| p["art_url"] == key.as_str())
-            .map(|(_, p)| p)
-        {
-            let mut c = Cell::label("");
-            c.image = Some(path.clone());
-            c.cover = true;
-            r.push(vec![c]);
-        }
-    }
-    r.info(format!(
-        "{}   {}",
-        p["title"].as_str().unwrap_or(""),
-        p["artist"].as_str().unwrap_or("")
-    ));
-    let btn = |label, op| {
+    let title = p["title"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Unknown track");
+    let artist = p["artist"].as_str().unwrap_or("").to_owned();
+    let playing = p["status"] == "Playing";
+    let btn = |glyph: &str, op: &str, filled: bool| {
         Cell::button(
-            label,
+            glyph,
             Action::Rpc("media.action", json!({"player":bus,"action":op}), false),
         )
+        .kind(Kind::Play(filled))
+        .fixed(if filled { 40. } else { 34. })
     };
-    r.push(vec![
-        btn("Previous", "previous"),
-        btn(
-            if p["status"] == "Playing" {
-                "Pause"
-            } else {
-                "Play"
-            },
-            "play-pause",
-        ),
-        btn("Next", "next"),
-    ]);
-    if !mini {
-        let length = p["length"].as_i64().unwrap_or(0);
-        if length > 0 {
-            let pos = m
-                .position
-                .unwrap_or_else(|| p["position"].as_i64().unwrap_or(0));
-            r.push(vec![Cell::slider(
-                format!(
-                    "{}:{:02}  /  {}:{:02}",
-                    pos / 60000000,
-                    pos / 1000000 % 60,
-                    length / 60000000,
-                    length / 1000000 % 60
-                ),
-                pos as f64 / length as f64,
-                Slider::Seek(bus.into(), p["track"].as_str().unwrap_or("").into(), length),
-            )]);
-        }
+    let toggle = if playing { "\u{f03e4}" } else { "\u{f040a}" };
+    if mini {
         r.push(vec![
-            Cell::button(
-                "Shuffle",
-                Action::Media(bus.into(), "Shuffle", json!(p["shuffle"] != true)),
-            )
-            .active(p["shuffle"] == true),
-            Cell::button(
-                format!("Loop · {}", p["loop_status"].as_str().unwrap_or("None")),
-                Action::Media(
-                    bus.into(),
-                    "LoopStatus",
-                    json!(match p["loop_status"].as_str() {
-                        Some("Playlist") => "Track",
-                        Some("Track") => "None",
-                        _ => "Playlist",
-                    }),
-                ),
-            ),
+            Cell::label(title).kind(Kind::Media(artist)),
+            btn("\u{f04ae}", "previous", false),
+            btn(toggle, "play-pause", true),
+            btn("\u{f04ad}", "next", false),
         ]);
+        return;
     }
+    let players: Vec<&Value> = m.data["media"]["players"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    if players.len() > 1 {
+        r.push(
+            players
+                .iter()
+                .map(|entry| {
+                    let name = entry["bus"].as_str().unwrap_or("");
+                    let label = entry["identity"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(name);
+                    Cell::button(label, Action::View(name.into()))
+                        .kind(Kind::Tab)
+                        .active(name == bus)
+                })
+                .collect(),
+        );
+    }
+    let mut cover = Cell::label("").kind(Kind::Cover);
+    cover.image = m
+        .art
+        .as_ref()
+        .filter(|(key, _)| p["art_url"] == key.as_str())
+        .map(|(_, p)| p.clone());
+    r.push(vec![cover]);
+    r.push(vec![Cell::label(title).kind(Kind::Track(artist))]);
+    let length = p["length"].as_i64().unwrap_or(0);
+    if length > 0 {
+        let pos = m
+            .position
+            .unwrap_or_else(|| p["position"].as_i64().unwrap_or(0));
+        r.push(vec![Cell::slider(
+            clock(pos),
+            pos as f64 / length as f64,
+            Slider::Seek(bus.into(), p["track"].as_str().unwrap_or("").into(), length),
+        )
+        .kind(Kind::Volume {
+            sub: String::new(),
+            value: clock(length),
+        })]);
+    }
+    let shuffle = p["shuffle"] == true;
+    let loop_status = p["loop_status"].as_str().unwrap_or("None");
+    r.push(vec![
+        Cell::icon(
+            "\u{f049d}",
+            Action::Media(bus.into(), "Shuffle", json!(!shuffle)),
+        )
+        .active(shuffle),
+        btn("\u{f04ae}", "previous", false),
+        btn(toggle, "play-pause", true),
+        btn("\u{f04ad}", "next", false),
+        Cell::icon(
+            if loop_status == "Track" {
+                "\u{f0458}"
+            } else {
+                "\u{f0456}"
+            },
+            Action::Media(
+                bus.into(),
+                "LoopStatus",
+                json!(match loop_status {
+                    "Playlist" => "Track",
+                    "Track" => "None",
+                    _ => "Playlist",
+                }),
+            ),
+        )
+        .active(loop_status != "None"),
+    ]);
 }
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const IFACE: &str = "org.mpris.MediaPlayer2.Player";
