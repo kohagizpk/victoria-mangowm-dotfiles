@@ -97,7 +97,7 @@ pub fn sample(c: &Chip, s: &Settings) -> String {
         Module::Mic => format!("{i} 60%"),
         Module::Audio => format!("{i} 48%"),
         Module::Cpu => format!("{i} 12%"),
-        Module::Memory => format!("{i} 38%"),
+        Module::Memory => format!("{i} 4.2GB"),
         Module::Temperature => format!("{i}  52°C"),
         Module::Network => format!("{i} wlan0"),
         Module::Battery => format!("{i} 87%"),

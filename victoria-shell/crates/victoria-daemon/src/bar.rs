@@ -298,6 +298,11 @@ fn percent(v: f64) -> String {
     format!("{:>3.0}%", (v * 100.0).clamp(0.0, 999.0))
 }
 
+fn memory_label(total_kb: u64, avail_kb: u64) -> String {
+    let used_gb = total_kb.saturating_sub(avail_kb) as f64 / 1_048_576.0;
+    format!("\u{efc5} {:.1}GB", used_gb)
+}
+
 /// Build the chips of one output from the shared state.
 pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
     let p = &app.palette;
@@ -388,18 +393,7 @@ pub fn chip_views(app: &App, output: &str) -> [Vec<ChipView>; 3] {
                     )
                 }),
                 Module::Memory => d.memory.map(|(total, avail)| {
-                    let used = if total > 0 {
-                        1.0 - avail as f64 / total as f64
-                    } else {
-                        0.0
-                    };
-                    text_chip(
-                        chip,
-                        format!("\u{efc5} {}", percent(used)),
-                        p.fg,
-                        None,
-                        true,
-                    )
+                    text_chip(chip, memory_label(total, avail), p.fg, None, true)
                 }),
                 Module::Temperature => d.temperature.map(|c| {
                     text_chip(
@@ -1846,5 +1840,12 @@ mod tests {
         assert_eq!(a.content_hash(), b.content_hash());
         b.text = "12:01".into();
         assert_ne!(a.content_hash(), b.content_hash());
+    }
+
+    #[test]
+    fn memory_shown_in_gibibytes() {
+        assert_eq!(memory_label(16_777_216, 12_582_912), "\u{efc5} 4.0GB");
+        assert_eq!(memory_label(16_000_000, 11_596_000), "\u{efc5} 4.2GB");
+        assert_eq!(memory_label(1_000, 2_000), "\u{efc5} 0.0GB");
     }
 }
