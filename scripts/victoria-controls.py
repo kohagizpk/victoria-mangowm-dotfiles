@@ -443,8 +443,13 @@ def main():
         if (backend.STATE/'settings-autostart-disabled').exists():return
         if (backend.STATE/'setup-complete').exists() and not (backend.STATE/'settings-autostart-enabled').exists():return
     page='setup' if args.setup or args.first_run else 'shortcuts' if args.shortcuts else 'diagnostics' if args.diagnostics else 'appearance'
-    # The bar may still be starting at login, so give the first run a few seconds.
-    if not args.gtk and quickshell_open(page, wait=15 if args.first_run else 0):return
+    if args.first_run and not args.gtk:
+        # Palette generation runs before the bar and can take tens of seconds.
+        # Wait for the session backend before deciding which panel to use.
+        import subprocess
+        subprocess.run(['bash', str(backend.MANGO / 'scripts/wait-for-bar.sh'),
+                        '--timeout', '90'], check=False)
+    if not args.gtk and quickshell_open(page):return
     launch(page,args.first_run)
 
 if __name__=='__main__':

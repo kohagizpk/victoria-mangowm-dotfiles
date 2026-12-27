@@ -250,21 +250,8 @@ if [[ -f "$FASTFETCH_SRC" ]]; then
     mkdir -p "$HOME/.config/fastfetch"
     cp "$FASTFETCH_SRC" "$HOME/.config/fastfetch/config.jsonc"
     ok "~/.config/fastfetch/config.jsonc"
-    # fastfetch's logo now points at config/terminal_configs/img_terminal
-    # (deployed automatically as part of the repo copy) instead of the old
-    # broken ascii.txt reference. Just a sanity check in case that ever
-    # changes again — don't mutate the file, just warn.
-    logo_src="$(grep -o '"source": *"[^"]*"' "$HOME/.config/fastfetch/config.jsonc" | head -1 | sed -E 's/.*"source": *"([^"]*)"/\1/')"
-    logo_src_expanded="${logo_src/#\~/$HOME}"
-    logo_src_expanded="${logo_src_expanded%\*}"
-    if [[ -n "$logo_src_expanded" && ! -e "$logo_src_expanded" ]]; then
-        warn "fastfetch's logo source ($logo_src) doesn't exist -> it'll fall back to the distro's automatic logo instead."
-    fi
-
-    # Nothing in the repo calls fastfetch automatically anymore (the old
-    # random_image.sh wrapper that used to do this was removed once
-    # fastfetch's own kitty logo took over showing the image). Wire it into
-    # fish directly so new terminals still get the welcome screen.
+    # The Fish wrapper selects a logo from ~/Pictures/Fastfetch at runtime.
+    # The JSON config no longer contains a static logo source.
     FISH_CONFIG="$HOME/.config/fish/config.fish"
     mkdir -p "$HOME/.config/fish"
     touch "$FISH_CONFIG"
@@ -277,7 +264,7 @@ if status is-interactive
 end
 EOF
         ok "Hooked fastfetch into ~/.config/fish/config.fish"
-        log_adapt "fish: nothing called fastfetch automatically anymore after random_image.sh was removed from the repo -> now runs on every interactive shell directly"
+        log_adapt "fish: enabled fastfetch for interactive shells"
     else
         info "~/.config/fish/config.fish already calls fastfetch"
     fi

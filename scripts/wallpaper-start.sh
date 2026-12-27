@@ -15,4 +15,4 @@ if ! python3 "$SCRIPT_DIR/theme.py" active-wallpaper >/dev/null; then
     wallpaper="$(python3 "$SCRIPT_DIR/theme.py" wallpaper)"
     awww img "$wallpaper"
 fi
-bash "$SCRIPT_DIR/wallust-reload.sh" --install
+bash "$SCRIPT_DIR/wallust-reload.sh"
